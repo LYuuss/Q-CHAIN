@@ -244,3 +244,26 @@ and left intact; there is no automatic consensus-data repair.
 ## Optional auxiliary archive pruning
 
 After a verified backup, opt in with `--archive-extra-limit 512`. This can remove unreferenced historical block bodies. See [retention policy](sync-resilience.md#004-b-auxiliary-retention-and-concurrent-sync) for protected records and limits. Default archives remain intact.
+
+
+## Strict wallet schema and snapshot imports (Mission 006-A)
+
+Wallet JSON is bounded to 64 KiB, parsed as UTF-8 with no duplicate keys or
+nonfinite values, then validated by Wallet. Version 1 is plaintext legacy
+(explicit or omitted version/encrypted flag); version 2 requires encrypted
+true, matching public key/address, supported KDF/salt/iteration bounds and
+canonical Fernet ciphertext structure. The historically optional iteration
+count still defaults to 390,000; legacy missing address is derived from the
+public key. Optional creation timestamps must be ISO-format with timezone.
+Unknown versions, mixed plaintext/encrypted fields, malformed or unknown
+fields fail closed. Metadata validates structure, not the encrypted
+authentication tag or keypair; unlocking verifies these. The low-level
+JSON helper only parses, while Wallet validates the schema.
+
+Backup and import read one snapshot. Import unlocks and validates that
+exact snapshot before exclusive publication; source replacement during the
+password prompt cannot substitute another wallet. Backup checks encrypted
+structure without unlocking. Existing valid wallets retain their format and
+keys; no automatic migration or overwrite. Intentional concurrent password
+updates still require operator coordination. Back up files before attempting
+repair of malformed legacy keystores; do not bypass schema validation.

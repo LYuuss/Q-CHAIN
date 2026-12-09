@@ -27,7 +27,7 @@ from storage_utils import StatePersistenceError, atomic_write_json
 from state_lock import state_directory_lock
 from runtime_storage import require_backend
 from sqlite_repository import SQLiteChainRepository
-from wallet import load_wallet_json
+from wallet import load_wallet_json, validate_wallet_snapshot
 from validation import is_address
 
 
@@ -778,9 +778,10 @@ def command_wallet_password(args):
 
 def command_wallet_backup(args):
     source = wallet_path(args.name)
-    if not Wallet.is_encrypted(str(source)):
+    data = load_wallet_json(source)
+    if not validate_wallet_snapshot(data)["encrypted"]:
         raise ValueError("Encrypt the wallet with wallet-encrypt before backing it up.")
-    atomic_write_json(args.destination, load_wallet_json(source), overwrite=False)
+    atomic_write_json(args.destination, data, overwrite=False)
     print(f"Encrypted wallet backup saved to {args.destination}.")
 
 
@@ -788,11 +789,12 @@ def command_wallet_import(args):
     destination = wallet_path(args.name)
     if destination.exists():
         raise ValueError("A wallet with this name already exists.")
-    if not Wallet.is_encrypted(str(args.source)):
+    data = load_wallet_json(args.source)
+    if not validate_wallet_snapshot(data)["encrypted"]:
         raise ValueError("Only encrypted wallet backups can be imported.")
     password = prompt_password(args.name)
-    wallet = Wallet.load(str(args.source), password=password)
-    atomic_write_json(destination, load_wallet_json(args.source), overwrite=False)
+    wallet = Wallet.load_snapshot(data, password=password)
+    atomic_write_json(destination, data, overwrite=False)
     print(f"Wallet imported. Address: {wallet.address}")
 
 def command_node_side_branches(args) -> None:
