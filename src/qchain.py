@@ -1,4 +1,5 @@
 import argparse
+import os
 import getpass
 import json
 import urllib.error
@@ -21,6 +22,7 @@ from config import (
 
 
 from http_client import fetch_json, post_json, HttpJsonError
+from network_policy import validate_admin_token
 from storage_utils import StatePersistenceError, atomic_write_json
 from state_lock import state_directory_lock
 from runtime_storage import require_backend
@@ -371,23 +373,31 @@ def command_node_orphans(args) -> None:
     response = fetch_json(f"{node_url}/orphans")
     print_json(response)
 
+def operator_post(url, payload, timeout=5):
+    token = validate_admin_token(os.environ.get("QCHAIN_ADMIN_TOKEN"))
+    if token is None:
+        return post_json(url, payload, timeout=timeout)
+    # Credentials are only sent by explicit operator commands, never peer gossip.
+    return post_json(url, payload, timeout=timeout, admin_token=token)
+
+
 def command_node_sync(args) -> None:
     node_url = normalize_node_url(args.node)
-    response = post_json(f"{node_url}/sync", {}, timeout=300)
+    response = operator_post(f"{node_url}/sync", {}, timeout=300)
     print_json(response)
 
 def command_node_connect(args) -> None:
     node_a_url = normalize_node_url(args.node_a)
     node_b_url = normalize_node_url(args.node_b)
 
-    response_a = post_json(
+    response_a = operator_post(
         url=f"{node_a_url}/peers",
         payload={
             "url": node_b_url,
         },
     )
 
-    response_b = post_json(
+    response_b = operator_post(
         url=f"{node_b_url}/peers",
         payload={
             "url": node_a_url,
@@ -416,7 +426,7 @@ def command_node_mine(args) -> None:
     if args.max_tx is not None:
         payload["max_transactions"] = args.max_tx
 
-    response = post_json(f"{node_url}/mine", payload, timeout=300)
+    response = operator_post(f"{node_url}/mine", payload, timeout=300)
     print_json(response)
 
 
@@ -795,7 +805,7 @@ def command_node_address_transactions(args) -> None:
 def command_node_discover_peers(args) -> None:
     node_url = normalize_node_url(args.node)
 
-    print_json(post_json(f"{node_url}/peers/discover", {}, timeout=120))
+    print_json(operator_post(f"{node_url}/peers/discover", {}, timeout=120))
 
 
 def main() -> int:

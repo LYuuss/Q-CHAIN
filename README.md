@@ -25,6 +25,9 @@ This milestone completes the operational v0.2 prototype on top of `dev/v0.2`.
 Post-quantum signatures, useful Proof of Work, and zero-knowledge privacy remain
 research directions; they are not implemented. See the [roadmap](docs/roadmap.md).
 
+See [trusted-network security](docs/network-security.md) for optional operator
+credentials and peer allowlisting. Public deployment remains unsupported.
+
 ## Install
 
 Use Python **3.11 or 3.12**. Run commands from the repository root.
