@@ -1,0 +1,33 @@
+{
+  "manifest": {
+    "manifest_version": 1,
+    "protocol_version": 3,
+    "network_instance": "00000000000000000000000000000001",
+    "genesis_hash": "abababababababababababababababababababababababababababababababab",
+    "initial_difficulty": 1,
+    "mining_reward": 50,
+    "target_block_time_seconds": 10,
+    "difficulty_adjustment_interval": 5,
+    "min_difficulty": 1,
+    "max_difficulty": 8,
+    "max_block_transactions": 1000,
+    "max_future_block_seconds": 120,
+    "max_wire_integer": 9223372036854775807,
+    "pow": "sha3-256-leading-hex-zero-v1",
+    "retarget": "qchain-v02-v1",
+    "signature": "ed25519-domain-v1",
+    "address": "sha3-256-public-hex-prefix40-v1",
+    "merkle": "sha3-256-duplicate-last-v1",
+    "transaction_encoding": "sorted-json-utf8-v1",
+    "amount_policy": "bounded-wire-arbitrary-precision-state-v1"
+  },
+  "payload": {
+    "sender": "1212121212121212121212121212121212121212121212121212121212121212",
+    "receiver": "3434343434343434343434343434343434343434",
+    "amount": 5,
+    "fee": 1,
+    "nonce": 1
+  },
+  "network_id": "323e52701e46294822266cf154a01a79e30f578f7d4e71ba550e92fad49ea5bf",
+  "signing_preimage_sha3_256": "5186e98648c31e203dd23d1f4d6854cbbf489b54aa2f95fe5dc803e5b70dff78"
+}
