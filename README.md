@@ -9,9 +9,11 @@ QChain implements an account model, Ed25519 signatures, SHA3-256 Proof of Work,
 HTTP peers, and recovery from forks. It is an experimental local testnet, with no
 real financial value and no production security guarantees.
 
-## Current milestone: v0.2.3-alpha
+## Current milestone: v0.2 stabilization
 
-This milestone completes the operational v0.2 prototype on top of `dev/v0.2`.
+The development branch contains the v0.2.3-alpha prototype and engineering
+missions 001–006. The next local-testnet release is a maintainer decision;
+see the [release readiness review](docs/v0.2-release-readiness.md).
 
 - Signed transfers, integer amounts and fees, sequential nonces, encrypted wallets.
 - Merkle commitments, bounded difficulty adjustment, heaviest-chain selection.
@@ -21,6 +23,10 @@ This milestone completes the operational v0.2 prototype on top of `dev/v0.2`.
 - Paginated block and transaction exploration, confirmations, persistent reorg history.
 - Wallet metadata, password changes, encrypted backup and import commands.
 - Three-node Docker testnet, a standalone HTTP smoke scenario, automated tests and CI.
+- Optional transactional SQLite state, offline import/export, and crash recovery regression coverage.
+- Optional administrative authorization and outbound peer allowlists; bounded cancellable HTTP mining.
+- Pinned batched header synchronization, optional archive retention and incremental confirmed indexes.
+- Strict wallet snapshot import, constrained CI dependencies and immutable CI build references.
 
 Post-quantum signatures, useful Proof of Work, and zero-knowledge privacy remain
 research directions; they are not implemented. See the [roadmap](docs/roadmap.md).
@@ -49,6 +55,7 @@ Run a complete, disposable scenario with real HTTP servers:
 
 ```bash
 python scripts/smoke_testnet.py
+python scripts/smoke_testnet.py --storage-backend sqlite
 ```
 
 It starts three nodes on random loopback ports, discovers peers, broadcasts a
@@ -128,8 +135,9 @@ python src/qchain.py --data-dir ./sqlite-local --storage-backend sqlite status
 
 Never switch a live or mixed state directory implicitly. See
 [storage and recovery](docs/storage-layer.md) for offline migration, export,
-ownership and limitations. SQLite is experimental; further operational
-validation is pending.
+ownership and limitations. SQLite remains experimental and opt-in; [operational validation](docs/storage-validation.md)
+covers process interruption, fork replay and WAL restoration. JSON retains its
+per-file crash-consistency limitation.
 
 ## Repository map
 
@@ -152,12 +160,15 @@ validation is pending.
 - [Storage and recovery](docs/storage-layer.md)
 - [Docker testnet](docs/docker-testnet.md)
 - [Completed milestone and future research](docs/roadmap.md)
-- [Validation and release notes](docs/validation.md)
+- [Historical v0.2.3-alpha validation](docs/validation.md)
+- [v0.2 release readiness review](docs/v0.2-release-readiness.md)
 
-The node is intended for a trusted local network. It has no authentication,
-public-network abuse protection, or multi-file transactions. Supported node and
-local-chain CLI entry points enforce exclusive directory ownership; a persistence
-failure quarantines the node until restart. Run one node process per directory. Existing demo keys in Git history are public; create
+The node is intended for a trusted local network. Operator authentication and
+peer allowlisting are opt-in, not public-network protection; SQLite supports
+local atomic checkpoints, while JSON does not provide multi-file transactions.
+Supported node and local-chain CLI entry points enforce exclusive directory
+ownership; a persistence failure quarantines the node until restart. Run one
+node process per directory. Existing demo keys in Git history are public; create
 your own experiment wallets. Never put real funds or production keys in QChain.
 
 Licensed under [MIT](LICENSE).
