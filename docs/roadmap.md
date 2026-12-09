@@ -108,3 +108,13 @@ verifiable computation, compute purchasing in QCOIN, and STARK-based privacy are
 separate research tracks. None is implemented in this milestone. Each requires
 a threat model, protocol design, reference implementation, and evaluation before
 being described as a QChain capability.
+
+## Stabilization and next protocol gate
+
+See [v0.2 release readiness](v0.2-release-readiness.md) for the post-006
+baseline, validated CI evidence, residual risks and maintainer release gate.
+The proposed v0.3 protocol remains separate from the current release: approve
+its exact network/encoding, monetary and activation specification before any
+incompatible change. Formal models can be developed independently of runtime
+activation. Cryptographic research is a terminal study milestone, not an
+authorization to integrate post-quantum signatures, useful work or ZK proofs.
