@@ -40,6 +40,10 @@ jobs:
           python scripts/smoke_testnet.py
           python scripts/smoke_testnet.py --storage-backend sqlite
 
+      - name: Measure synthetic storage workload
+        if: matrix.python == '3.12'
+        run: python scripts/benchmark_storage.py
+
   docker:
     name: Docker testnet startup
     runs-on: ubuntu-latest
@@ -56,3 +60,21 @@ jobs:
       - name: Stop nodes
         if: always()
         run: docker compose down
+
+      - name: Build and start SQLite nodes
+        run: docker compose -f docker-compose.yml -f docker-compose.sqlite.yml up -d --build --wait
+      - name: Connect SQLite peers and verify restart
+        run: |
+          bash scripts/connect_docker_nodes.sh
+          docker compose -f docker-compose.yml -f docker-compose.sqlite.yml restart node1
+          docker compose -f docker-compose.yml -f docker-compose.sqlite.yml up -d --wait
+          python3 -c 'import json,urllib.request; data=json.load(urllib.request.urlopen("http://127.0.0.1:5001/peers",timeout=5)); assert data["count"] == 2'
+          for n in node1 node2 node3; do
+            docker compose -f docker-compose.yml -f docker-compose.sqlite.yml exec -T "$n" python3 -c 'from pathlib import Path; p=Path("/app/data/nodes/node_5000"); assert (p/"state.db").is_file() and not (p/"chain.json").exists()'
+          done
+      - name: Show SQLite logs
+        if: failure()
+        run: docker compose -f docker-compose.yml -f docker-compose.sqlite.yml logs
+      - name: Stop SQLite nodes
+        if: always()
+        run: docker compose -f docker-compose.yml -f docker-compose.sqlite.yml down

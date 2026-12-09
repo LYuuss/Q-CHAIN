@@ -65,8 +65,11 @@ chain-only adapter, with version/revision and rollback regression coverage.
 C3 provides offline non-destructive import and verified JSON export; runtime
 activation is implemented in C4 using explicit JSON/SQLite selection,
 complete node checkpoints before network effects or acknowledgment, and
-chain-only CLI integration. C5 operational validation remains pending; JSON
-is still the default and A03 is not closed.
+chain-only CLI integration. C5 adds runtime process-kill/restart checks,
+two successive fork switches, WAL backup/restore coverage, SQLite Docker
+startup and a reproducible snapshot benchmark. See
+[operational validation](storage-validation.md). JSON remains the default;
+A03 remains open for JSON and until the SQLite validation gates are reviewed.
 
 A01/A02 block deployment to an untrusted network. Until then, keep the
 trusted local testnet boundary. Each mission may be split into small PRs
