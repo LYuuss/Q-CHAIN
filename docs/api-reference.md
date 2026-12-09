@@ -148,3 +148,7 @@ public-network protocol.
 See [network security](network-security.md) for the opt-in Bearer token on administrative POST routes, peer-origin policy and unchanged peer protocol.
 
 POST `/mine/cancel` requests cancellation of the active proof search (202; 404 when idle). `/mine` can return 409 for cancellation, stale work or search budget exhaustion and 429 for queue exhaustion. See [network security](network-security.md).
+
+## Bounded header exchange
+
+`GET /headers/batch?tip=HASH&locator=HASH,HASH&limit=256` finds a common ancestor. Continue with `offset` instead of `locator` and the same tip. The response includes anchor, offset, total, tip_hash, headers and next_offset. A changed tip returns 409. See [sync resilience](sync-resilience.md).
