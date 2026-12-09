@@ -168,6 +168,10 @@ Remediation: enforce exclusive writer ownership or transactional concurrency; re
 
 ### A11 — Wallet schema and import
 
+006-A follow-up: bounded strict JSON parsing, explicit v1/v2 schema,
+validated ciphertext metadata, and import/backup publication of a single
+parsed snapshot. See storage-layer.md for compatibility and limitations.
+
 Evidence: src/wallet.py:load_wallet_json, load_metadata, load, _decrypt_private_key; src/qchain.py:744–761.
 Key pair and KDF constraints are validated, but encrypted/version fields are not strictly typed; missing fields can cause generic errors. Import validates a source and then reads it again for publishing, leaving a potential local time-of-check/time-of-use gap. Legacy plaintext support is intentional.
 

@@ -84,6 +84,8 @@ Mission 005 delivers the [protocol identity and numeric policy proposal](protoco
 with deterministic encoding vectors. Activation, signed domain changes,
 monetary policy and migration require separate maintainer approval; A05/A09
 remain open. Independent Mission 006 work can proceed on v0.2.
+006-A adds strict versioned keystore validation and snapshot-safe import/backup
+(A11); intentional concurrent wallet updates remain an operator concern.
 
 A01/A02 block deployment to an untrusted network. Until then, keep the
 trusted local testnet boundary. Each mission may be split into small PRs

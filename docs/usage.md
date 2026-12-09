@@ -168,3 +168,5 @@ See `python src/qchain.py --help` and `python src/node.py --help` for arguments.
 
 See [storage and recovery](storage-layer.md#offline-migration-and-recovery-export-mission-002-c3)
 for the stopped-backup import/export commands. They do not activate SQLite.
+
+Wallet import verifies and publishes one parsed snapshot; malformed or unknown keystore versions are rejected. See [wallet storage](storage-layer.md#strict-wallet-schema-and-snapshot-imports-mission-006-a).
