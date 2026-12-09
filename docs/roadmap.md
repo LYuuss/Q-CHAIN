@@ -32,6 +32,75 @@ cryptocurrency launch or completion of every long-term research idea.
 | Consensus | Versioned protocol upgrades and retarget experiments | New rules need compatibility planning and independent validation. |
 | Testing | Process-kill fault injection and longer adversarial network simulations | The current suite covers specified regressions and controlled HTTP integration. |
 
+## Prioritized follow-up after Mission 001
+
+See the [technical audit](technical-audit.md) for the baseline, evidence,
+severity, and acceptance criteria. The following sequence is proposed for
+maintainer review; it does not mark any additional feature as implemented.
+
+| Mission | Scope | Acceptance focus |
+| --- | --- | --- |
+| 002 | State durability, exclusive wallet creation, writer ownership (A03/A04/A10) | No silent key replacement; failure/restart invariants; transactional migration plan |
+| 003 | Network trust boundary and cancellable mining (A01/A02) | Operator authorization, bounded outbound requests, responsive node |
+| 004 | Sync and fork resilience (A06/A07/A08) | Bounded batches/archive, convergence through partitions and restarts |
+| 005 | Protocol identity and numeric policy (A05/A09) | Reviewed versioned manifest and migration; deterministic consensus tests |
+| 006 | Wallet schema, performance, maintainability (A11/A12/A13) | Strict wallet snapshots, measured indexing performance, modular boundaries and reproducible builds |
+
+Mission 002-A addresses A04: exclusive wallet creation reuses atomic
+non-overwriting publication, with regression tests for competing creators and
+publication failures. Intentional password/encryption updates remain explicit.
+Mission 002-B addresses A10 for supported process entry points and mitigates
+A03 with explicit fail-closed persistence handling and restart recovery.
+Mission 002-C design: see [transactional storage design](transactional-storage-design.md)
+for the proposed SQLite boundary, draft schema, reversible migration and
+acceptance gates. This is a design milestone, not a backend switch. Runtime
+multi-file transactionality (A03) and A11 (wallet schema/import snapshot
+validation) remain open. See the audit for the original finding.
+
+Mission 002-C1 introduces an injectable chain/mempool repository and staged
+commit-before-publish transitions. JSON remains the default; the node-wide
+unit of work and SQLite implementation follow in C2–C4.
+Mission 002-C2 adds the opt-in SQLite full-node snapshot repository and a
+chain-only adapter, with version/revision and rollback regression coverage.
+C3 provides offline non-destructive import and verified JSON export; runtime
+activation is implemented in C4 using explicit JSON/SQLite selection,
+complete node checkpoints before network effects or acknowledgment, and
+chain-only CLI integration. C5 adds runtime process-kill/restart checks,
+two successive fork switches, WAL backup/restore coverage, SQLite Docker
+startup and a reproducible snapshot benchmark. See
+[operational validation](storage-validation.md). JSON remains the default;
+A03 remains open for JSON and until the SQLite validation gates are reviewed.
+
+003-A adds opt-in operator authentication and exact peer-origin allowlisting,
+with direct no-redirect/no-proxy transport. See [network security](network-security.md).
+003-B adds bounded detached mining, cancellation and stale-tip revalidation.
+Aggregate network request budgets remain pending.
+004-A adds pinned locator-based header batches, contextual pre-download
+validation, bounded sync rounds and cached body reuse. See
+[sync resilience](sync-resilience.md). 004-B adds parent-aware pool caps,
+opt-in auxiliary archive pruning and concurrent tip-change regression tests.
+Very deep forks, cross-pool ancestry and adversarial convergence remain open.
+Mission 005 delivers the [protocol identity and numeric policy proposal](protocol-identity-proposal.md)
+with deterministic encoding vectors. Activation, signed domain changes,
+monetary policy and migration require separate maintainer approval; A05/A09
+remain open. Independent Mission 006 work can proceed on v0.2.
+006-A adds strict versioned keystore validation and snapshot-safe import/backup
+(A11); intentional concurrent wallet updates remain an operator concern.
+006-B adds incremental confirmed indexing, indexed address lookup and bounded
+explorer pagination. See [performance notes](performance.md). Full validation
+and snapshot writes remain measured follow-up work.
+006-C adds [build reproducibility controls](build-reproducibility.md): tested
+Python dependency constraints, immutable CI action revisions, a digest-pinned
+CI Docker base, and dependency consistency checks. Further decomposition,
+artifact-level locking and independent vulnerability review remain open.
+
+A01/A02 block deployment to an untrusted network. Until then, keep the
+trusted local testnet boundary. Each mission may be split into small PRs
+against the development branch; protocol changes require separate approval.
+The maintainer controls the stable release and merge to main. Authorized
+agents may merge their own approved-scope PRs into dev/v0.2 under AGENTS.md's
+CI and review gate.
+
 ## Research tracks
 
 Post-quantum signatures (ML-DSA, SLH-DSA, or hybrid schemes), useful Proof of Work,

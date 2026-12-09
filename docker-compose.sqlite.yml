@@ -1,0 +1,13 @@
+services:
+  node1:
+    command: python3 src/node.py --host 0.0.0.0 --port 5000 --advertised-url http://node1:5000 --storage-backend sqlite
+    volumes:
+      - ./data/docker-sqlite/node1:/app/data/nodes/node_5000
+  node2:
+    command: python3 src/node.py --host 0.0.0.0 --port 5000 --advertised-url http://node2:5000 --storage-backend sqlite
+    volumes:
+      - ./data/docker-sqlite/node2:/app/data/nodes/node_5000
+  node3:
+    command: python3 src/node.py --host 0.0.0.0 --port 5000 --advertised-url http://node3:5000 --storage-backend sqlite
+    volumes:
+      - ./data/docker-sqlite/node3:/app/data/nodes/node_5000

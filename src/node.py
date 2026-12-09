@@ -1,12 +1,16 @@
 import argparse
+import os
+import sys
+from contextlib import contextmanager
+from copy import deepcopy
 import json
 import re
 import time
 import urllib.error
 from pathlib import Path
 from typing import Any
-from threading import RLock
-from urllib.parse import urlparse
+from threading import Condition, Event, RLock
+from urllib.parse import urlparse, urlencode
 
 from flask import Flask, g, has_request_context, jsonify, request
 
@@ -23,8 +27,15 @@ from config import (
 from transaction import Transaction
 from block_store import BlockStore
 from transaction_index import TransactionIndex
-from storage_utils import atomic_write_json, read_json_or_default, read_json_strict
+from storage_utils import StatePersistenceError, write_state_json, read_json_or_default, read_json_strict
+from state_lock import state_directory_lock
+from runtime_storage import SQLiteNodeWorkspace, require_backend
 from http_client import fetch_json, post_json, HttpJsonError
+from network_policy import NetworkPolicy
+from archive_policy import trim_pool, prune_archive
+from header_sync import (HEADER_BATCH_SIZE, MAX_LOCATOR_HASHES, MAX_SYNC_HEADERS,
+                         MAX_LEGACY_HEADERS, SYNC_TIMEOUT_SECONDS, MAX_SYNC_REQUESTS,
+                         build_locator, validate_suffix)
 from validation import (
     is_address,
     is_hex,
@@ -55,7 +66,7 @@ def save_peers(peers_path: Path, peers: set[str]) -> None:
         "peers": sorted(peers),
     }
 
-    atomic_write_json(peers_path, data)
+    write_state_json(peers_path, data)
 
 def load_block_pool(pool_path: Path) -> dict[str, Block]:
     data = read_json_or_default(
@@ -89,7 +100,7 @@ def save_block_pool(pool_path: Path, blocks: dict[str, Block]) -> None:
         }
     }
 
-    atomic_write_json(pool_path, data)
+    write_state_json(pool_path, data)
 
 def load_transaction_pool(pool_path: Path) -> list[Transaction]:
     data = read_json_or_default(
@@ -121,7 +132,7 @@ def save_transaction_pool(pool_path: Path, transactions: list[Transaction]) -> N
         ]
     }
 
-    atomic_write_json(pool_path, data)
+    write_state_json(pool_path, data)
 
 def should_trigger_sync(message: str) -> bool:
     lower_message = message.lower()
@@ -173,11 +184,43 @@ def extract_peer_url(payload: dict) -> str | None:
 
     return normalize_peer_url(peer_url)
 
-def create_app(data_dir: Path, advertised_url: str | None = None) -> Flask:
+@contextmanager
+def owned_app(data_dir: Path, advertised_url: str | None = None, *, storage_backend: str = "json",
+              admin_token: str | None = None, allowed_peers: list[str] | None = None,
+              archive_extra_limit: int | None = None):
+    """Hold directory ownership around startup and the entire server lifetime."""
+    with state_directory_lock(data_dir) as directory:
+        app = create_app(directory, advertised_url, storage_backend=storage_backend,
+                         admin_token=admin_token, allowed_peers=allowed_peers,
+                         archive_extra_limit=archive_extra_limit)
+        try:
+            yield app
+        finally:
+            # Stop local mutations before releasing the OS lock, even if a
+            # request is still waiting on a remote peer.
+            app.extensions["qchain_close_state"]()
+
+
+def create_app(data_dir: Path, advertised_url: str | None = None, *, storage_backend: str = "json",
+               admin_token: str | None = None, allowed_peers: list[str] | None = None,
+               archive_extra_limit: int | None = None) -> Flask:
+    """Low-level factory; server hosts must hold state_directory_lock (see owned_app)."""
+    if archive_extra_limit is not None and not is_integer(archive_extra_limit, 0, 10000):
+        raise ValueError("Archive extra limit must be an integer between 0 and 10000.")
+    allowed_origins = None
+    if allowed_peers is not None:
+        normalized = [normalize_peer_url(peer) for peer in allowed_peers]
+        if None in normalized:
+            raise ValueError("Invalid origin in peer allowlist.")
+        allowed_origins = frozenset(normalized)
+    policy = NetworkPolicy(admin_token, allowed_origins)
     normalized_advertised_url = normalize_peer_url(advertised_url)
     if advertised_url is not None and normalized_advertised_url is None:
         raise ValueError("Invalid advertised URL: expected an HTTP(S) origin.")
     data_dir.mkdir(parents=True, exist_ok=True)
+
+    database = require_backend(data_dir, storage_backend)
+    workspace = SQLiteNodeWorkspace(database) if storage_backend == "sqlite" else None
 
     chain_path = data_dir / "chain.json"
     peers_path = data_dir / "peers.json"
@@ -187,66 +230,183 @@ def create_app(data_dir: Path, advertised_url: str | None = None) -> Flask:
     mempool_path = data_dir / "mempool.json"
     transaction_index_path = data_dir / "tx_index.json"
     reorg_history_path = data_dir / "reorg_history.json"
-    reorg_data = read_json_or_default(reorg_history_path, {"reorgs": []})
-    reorg_history = reorg_data.get("reorgs", [])
-    if not isinstance(reorg_history, list):
-        reorg_history = []
-    reorg_history = [entry for entry in reorg_history if isinstance(entry, dict)][-100:]
-    # chain.json is authoritative. Only import the old mirror during migration.
-    migrate_mempool = chain_path.exists() and "mempool" not in read_json_strict(chain_path)
+    if workspace is not None:
+        chain = workspace.open_chain(difficulty=DEFAULT_DIFFICULTY, mining_reward=DEFAULT_MINING_REWARD)
+        block_store = BlockStore(None)
+        block_store.blocks = workspace.archive()
+        block_store.put_many(chain.chain)
+        transaction_index = TransactionIndex(None)
+        transaction_index.rebuild_from_chain(chain.chain)
+        previous = workspace.previous
+        reorg_history = deepcopy(previous.reorgs) if previous else []
+        peers = set(previous.peers) if previous else set()
+        if any(normalize_peer_url(peer) != peer for peer in peers):
+            raise StatePersistenceError("SQLite state contains invalid peer origins.")
+        peers.discard(normalized_advertised_url)
+        peers = {peer for peer in peers if policy.permits_origin(peer)}
+        orphan_blocks = {key: block_store.blocks[key] for key in previous.orphans} if previous else {}
+        side_branch_blocks = {key: block_store.blocks[key] for key in previous.side_branches} if previous else {}
+        if len(orphan_blocks) > MAX_ORPHAN_BLOCKS or len(side_branch_blocks) > MAX_SIDE_BRANCH_BLOCKS:
+            raise StatePersistenceError("SQLite fork pool exceeds runtime limits.")
+    else:
+        reorg_data = read_json_or_default(reorg_history_path, {"reorgs": []})
+        reorg_history = reorg_data.get("reorgs", [])
+        if not isinstance(reorg_history, list):
+            reorg_history = []
+        reorg_history = [entry for entry in reorg_history if isinstance(entry, dict)][-100:]
+        # chain.json is authoritative. Only import the old mirror during migration.
+        migrate_mempool = chain_path.exists() and "mempool" not in read_json_strict(chain_path)
 
-    chain = Blockchain(
-        difficulty=DEFAULT_DIFFICULTY,
-        mining_reward=DEFAULT_MINING_REWARD,
-        storage_path=str(chain_path),
-        auto_load=True,
-    )
+        chain = Blockchain(
+            difficulty=DEFAULT_DIFFICULTY,
+            mining_reward=DEFAULT_MINING_REWARD,
+            storage_path=str(chain_path),
+            auto_load=True,
+        )
 
-    block_store = BlockStore(block_store_path)
-    block_store.put_many(chain.chain)
+        block_store = BlockStore(block_store_path)
+        block_store.put_many(chain.chain)
 
-    transaction_index = TransactionIndex(transaction_index_path)
-    transaction_index.rebuild_from_chain(chain.chain)
+        transaction_index = TransactionIndex(transaction_index_path)
+        transaction_index.rebuild_from_chain(chain.chain)
 
-    loaded_peers = load_peers(peers_path)
+        loaded_peers = load_peers(peers_path)
 
-    peers = {
-        normalized_peer
-        for peer in sorted(loaded_peers)[:32]
-        if (normalized_peer := normalize_peer_url(peer)) is not None
-        and normalized_peer != normalized_advertised_url
-    }
+        peers = {
+            normalized_peer
+            for peer in sorted(loaded_peers)[:32]
+            if (normalized_peer := normalize_peer_url(peer)) is not None
+            and normalized_peer != normalized_advertised_url
+            and policy.permits_origin(normalized_peer)
+        }
 
-    save_peers(peers_path, peers)
+        save_peers(peers_path, peers)
 
-    orphan_blocks = load_block_pool(orphan_blocks_path)
-    block_store.put_many(list(orphan_blocks.values()))
+        orphan_blocks = load_block_pool(orphan_blocks_path)
+        block_store.put_many(list(orphan_blocks.values()))
 
-    side_branch_blocks = load_block_pool(side_branch_blocks_path)
-    block_store.put_many(list(side_branch_blocks.values()))
+        side_branch_blocks = load_block_pool(side_branch_blocks_path)
+        block_store.put_many(list(side_branch_blocks.values()))
+        active = {block.hash for block in chain.chain}
+        for key in list(side_branch_blocks):
+            if key in active:
+                del side_branch_blocks[key]
+        for key in list(orphan_blocks):
+            if key in active or key in side_branch_blocks:
+                del orphan_blocks[key]
+        trim_pool(orphan_blocks, MAX_ORPHAN_BLOCKS)
+        trim_pool(side_branch_blocks, MAX_SIDE_BRANCH_BLOCKS)
+        save_block_pool(orphan_blocks_path, orphan_blocks)
+        save_block_pool(side_branch_blocks_path, side_branch_blocks)
 
-    if migrate_mempool:
-        chain.mempool = load_transaction_pool(mempool_path)
-        chain.clean_mempool()
+        if migrate_mempool:
+            chain.mempool = load_transaction_pool(mempool_path)
+            chain.clean_mempool()
+        # Persist the canonical/migrated snapshot only while owning the writer directory.
         chain.save_to_disk()
-    save_transaction_pool(mempool_path, chain.mempool)
+        save_transaction_pool(mempool_path, chain.mempool)
 
     app = Flask(__name__)
     app.config["MAX_CONTENT_LENGTH"] = MAX_JSON_BYTES
     state_lock = RLock()
+    mining_condition = Condition(state_lock)
+    active_mining = None
+    mining_waiters = 0
+    persistence_failed = False
+    closing = False
+
+    def checkpoint():
+        if archive_extra_limit is not None:
+            removed = prune_archive(
+                block_store.blocks, (block.hash for block in chain.chain),
+                orphan_blocks, side_branch_blocks, reorg_history, archive_extra_limit,
+            )
+            if removed and workspace is None:
+                block_store.save()
+        if workspace is not None:
+            # Sync may have adopted a previously orphaned block; remove active
+            # membership before the next network call, not just at request end.
+            active = {block.hash for block in chain.chain}
+            for pool in (orphan_blocks, side_branch_blocks):
+                for key in list(pool):
+                    if key in active:
+                        del pool[key]
+            try:
+                workspace.commit(chain, block_store.blocks, orphan_blocks,
+                                 side_branch_blocks, peers, reorg_history)
+            except Exception as error:
+                raise StatePersistenceError("SQLite node checkpoint failed; restart from committed state.") from error
+
+    def close_state():
+        nonlocal closing
+        with state_lock:
+            closing = True
+            if active_mining is not None:
+                active_mining.set()
+            mining_condition.notify_all()
+
+    app.extensions["qchain_close_state"] = close_state
+
+    def unavailable():
+        if closing:
+            return jsonify({"error": "Node is stopping.", "status": "stopping"}), 503
+        return jsonify({"error": "State persistence failed; node quarantined. Check storage and restart.",
+                        "status": "persistence_failed"}), 503
+
+    @app.errorhandler(StatePersistenceError)
+    def persistence_error(error):
+        nonlocal persistence_failed
+        # All request-side writes happen under state_lock. Keep it until teardown.
+        if not closing:
+            persistence_failed = True
+            if active_mining is not None:
+                active_mining.set()
+            mining_condition.notify_all()
+            app.logger.error("Node quarantined: %s", error)
+        return unavailable()
 
     @app.before_request
     def lock_state():
+        state_lock.acquire()
+        g.state_locked = True
+        if persistence_failed or closing:
+            return unavailable()
+        if request.method == "POST" and not policy.permits_admin(
+            request.endpoint, request.headers.get("Authorization")
+        ):
+            return jsonify({"error": "Operator authorization required."}), 401, {
+                "WWW-Authenticate": "Bearer"
+            }
         if request.method == "POST" and (request.content_length or request.is_json):
             payload = request.get_json(silent=True)
             if not isinstance(payload, dict):
                 return jsonify({"error": "Request body must be a JSON object."}), 400
-        state_lock.acquire()
-        g.state_locked = True
+        return None
+
+    @app.after_request
+    def commit_state(response):
+        if not g.get("state_locked", False) or persistence_failed or closing:
+            return response
+        if workspace is None and archive_extra_limit is None:
+            return response
+        if response.status_code >= 500:
+            if workspace is None:
+                return response
+            return app.make_response(persistence_error(StatePersistenceError("Unexpected error in SQLite unit of work.")))
+        if request.method != "POST":
+            return response
+        try:
+            checkpoint()
+        except StatePersistenceError as error:
+            return app.make_response(persistence_error(error))
+        return response
 
     @app.teardown_request
     def unlock_state(error=None):
+        nonlocal persistence_failed
         if g.pop("state_locked", False):
+            if workspace is not None and error is not None:
+                persistence_failed = True
             state_lock.release()
 
     @app.errorhandler(400)
@@ -258,22 +418,34 @@ def create_app(data_dir: Path, advertised_url: str | None = None) -> Flask:
         return jsonify({"error": "Request body exceeds the size limit."}), 413
 
     def network_call(function, *args, **kwargs):
-        # Commit local state before I/O; peers must be able to call back while
+        url = args[0] if args else kwargs.get("url")
+        policy.require_outbound(url, normalize_peer_url)
+        return unlocked_call(function, *args, **kwargs)
+
+    def unlocked_call(function, *args, **kwargs):
+        # Commit local state before I/O or detached computation; peers must be able to call back while
         # this request waits on their response (including triangle broadcasts).
         locked = has_request_context() and g.get("state_locked", False)
         if locked:
+            checkpoint()
             state_lock.release()
         try:
             return function(*args, **kwargs)
         finally:
             if locked:
                 state_lock.acquire()
+                # Another request may have failed while this one was waiting on I/O.
+                if persistence_failed or closing:
+                    raise StatePersistenceError("Node became unavailable during network I/O.")
 
     def add_peer(peer_url: str) -> tuple[bool, str, str | None]:
         normalized_peer = normalize_peer_url(peer_url)
 
         if normalized_peer is None:
             return False, "Invalid peer URL.", None
+
+        if not policy.permits_origin(normalized_peer):
+            return False, "Peer origin is not allowed.", normalized_peer
 
         self_urls = {normalized_advertised_url}
         if has_request_context():
@@ -287,21 +459,25 @@ def create_app(data_dir: Path, advertised_url: str | None = None) -> Flask:
         if len(peers) >= 32:
             return False, "Peer limit reached.", normalized_peer
         peers.add(normalized_peer)
-        save_peers(peers_path, peers)
+        if workspace is None:
+            save_peers(peers_path, peers)
 
         return True, "Peer added.", normalized_peer
 
     def refresh_transaction_index() -> None:
-        transaction_index.rebuild_from_chain(chain.chain)
+        transaction_index.refresh_from_chain(chain.chain)
 
     def save_orphan_pool() -> None:
-        save_block_pool(orphan_blocks_path, orphan_blocks)
+        if workspace is None:
+            save_block_pool(orphan_blocks_path, orphan_blocks)
 
     def save_side_branch_pool() -> None:
-        save_block_pool(side_branch_blocks_path, side_branch_blocks)
+        if workspace is None:
+            save_block_pool(side_branch_blocks_path, side_branch_blocks)
 
     def save_mempool() -> None:
-        save_transaction_pool(mempool_path, chain.mempool)
+        if workspace is None:
+            save_transaction_pool(mempool_path, chain.mempool)
 
     def get_local_node_url() -> str:
         if advertised_url is not None:
@@ -318,6 +494,7 @@ def create_app(data_dir: Path, advertised_url: str | None = None) -> Flask:
             "height": len(chain.chain) - 1,
             "latest_hash": chain.latest_block().hash,
             "genesis_hash": chain.chain[0].hash,
+            "header_batch_version": 1,
             "next_block_difficulty": chain.calculate_next_difficulty(),
             "cumulative_work": chain.calculate_cumulative_work(),
             "target_block_time": chain.target_block_time,
@@ -336,6 +513,7 @@ def create_app(data_dir: Path, advertised_url: str | None = None) -> Flask:
             "advertised_url": get_local_node_url(),
             "storage_path": str(chain_path),
             "block_store_size": block_store.count(),
+            "archive_extra_limit": archive_extra_limit,
             "block_store_path": str(block_store_path),
             "transaction_index_size": transaction_index.count(),
             "transaction_index_path": str(transaction_index_path),
@@ -348,14 +526,7 @@ def create_app(data_dir: Path, advertised_url: str | None = None) -> Flask:
             if pending_tx.transaction_hash() == tx_hash:
                 return True
 
-        for block in chain.chain:
-            for tx_data in block.transactions:
-                existing_tx = Transaction.from_dict(tx_data)
-
-                if existing_tx.transaction_hash() == tx_hash:
-                    return True
-
-        return False
+        return transaction_index.has(tx_hash)
 
     def transaction_hashes_from_blocks(blocks: list[Block]) -> set[str]:
         transaction_hashes = set()
@@ -443,17 +614,21 @@ def create_app(data_dir: Path, advertised_url: str | None = None) -> Flask:
                 "rejected_transaction_count": result["rejected_count"],
                 "reason": reason, "timestamp": time.time(),
             })
+            if workspace is not None:
+                # Multiple local reorgs before a checkpoint share one revision.
+                reorg_history[-1]["revision"] = (workspace.revision + 1) if workspace.revision is not None else 0
             del reorg_history[:-100]
-            atomic_write_json(reorg_history_path, {"reorgs": reorg_history})
+            if workspace is None:
+                write_state_json(reorg_history_path, {"reorgs": reorg_history})
         return result
 
-    def get_sorted_peers_by_work() -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    def get_sorted_peers_by_work(fetch) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         peer_statuses = []
         errors = []
 
         for peer in sorted(peers):
             try:
-                status = network_call(fetch_json, f"{peer}/status")
+                status = fetch(f"{peer}/status")
                 if not is_integer(status.get("cumulative_work")) or not is_integer(status.get("height")):
                     raise ValueError("Peer status contains invalid height or cumulative work.")
 
@@ -463,6 +638,7 @@ def create_app(data_dir: Path, advertised_url: str | None = None) -> Flask:
                         "height": status.get("height", 0),
                         "latest_hash": status.get("latest_hash"),
                         "genesis_hash": status.get("genesis_hash"),
+                        "header_batch_version": status.get("header_batch_version"),
                         "cumulative_work": status.get("cumulative_work", 0),
                         "valid": status.get("valid", False),
                     }
@@ -490,10 +666,20 @@ def create_app(data_dir: Path, advertised_url: str | None = None) -> Flask:
         downloaded_blocks = []
         mempool_recovery_results = []
 
-        peer_statuses, status_errors = get_sorted_peers_by_work()
+        deadline = time.monotonic() + SYNC_TIMEOUT_SECONDS
+        remaining_calls = MAX_SYNC_REQUESTS
+
+        def fetch(url):
+            nonlocal remaining_calls
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or remaining_calls <= 0:
+                raise ValueError("Synchronization request budget exhausted.")
+            remaining_calls -= 1
+            return network_call(fetch_json, url, timeout=min(5, remaining))
+
+        peer_statuses, status_errors = get_sorted_peers_by_work(fetch)
         errors.extend(status_errors)
 
-        current_work = chain.calculate_cumulative_work()
         local_genesis_hash = chain.chain[0].hash
 
         for peer_status in peer_statuses:
@@ -522,97 +708,39 @@ def create_app(data_dir: Path, advertised_url: str | None = None) -> Flask:
                 )
                 continue
 
-            if peer_work <= current_work:
+            if peer_work <= chain.calculate_cumulative_work():
                 continue
 
             try:
-                headers_data = network_call(fetch_json, f"{peer}/headers")
-                peer_headers = headers_data.get("headers", [])
-
-                headers_valid, headers_message = validate_headers(peer_headers)
-
-                if not headers_valid:
-                    errors.append(
-                        {
-                            "peer": peer,
-                            "error": headers_message,
-                        }
-                    )
+                local_snapshot = list(chain.chain)
+                if peer_status.get("header_batch_version") == 1:
+                    local_prefix, missing_headers = fetch_batched_headers(peer_status, local_snapshot, fetch)
+                else:
+                    local_prefix, missing_headers = fetch_legacy_headers(peer, local_snapshot, fetch)
+                candidate_work = chain.calculate_cumulative_work(local_prefix) + sum(
+                    16 ** header["difficulty"] for header in missing_headers
+                )
+                if not missing_headers or candidate_work <= chain.calculate_cumulative_work():
                     continue
 
-                if peer_headers[0]["hash"] != local_genesis_hash:
-                    errors.append(
-                        {
-                            "peer": peer,
-                            "error": "Peer headers have a different genesis block.",
-                        }
-                    )
-                    continue
-
-                common_index = find_common_header_index(peer_headers)
-
-                if common_index is None:
-                    errors.append(
-                        {
-                            "peer": peer,
-                            "error": "No common ancestor found.",
-                        }
-                    )
-                    continue
-
-                missing_headers = peer_headers[common_index + 1 :]
-
-                if not missing_headers:
-                    continue
-
-                local_prefix = list(chain.chain[: common_index + 1])
                 missing_blocks = []
-
                 for header in missing_headers:
                     block_hash = header["hash"]
-                    block_data = network_call(fetch_json, f"{peer}/blocks/{block_hash}")
-                    block = Block.from_dict(block_data["block"])
-
-                    if block.hash != block_hash:
-                        raise ValueError(
-                            f"Downloaded block hash mismatch: {block_hash}"
-                        )
-
+                    block = block_store.get(block_hash)
+                    downloaded = block is None
+                    if downloaded:
+                        block_data = fetch(f"{peer}/blocks/{block_hash}")
+                        block = Block.from_dict(block_data["block"])
+                    if block.hash != block_hash or not block.has_valid_proof() or any(
+                        block.to_dict()["header"].get(key) != header[key]
+                        for key in ("index", "previous_hash", "merkle_root", "difficulty", "timestamp", "nonce")
+                    ):
+                        raise ValueError(f"Downloaded or cached block does not match header: {block_hash}")
                     missing_blocks.append(block)
-
-                    downloaded_blocks.append(
-                        {
-                            "peer": peer,
-                            "index": block.index,
-                            "hash": block.hash,
-                        }
-                    )
+                    if downloaded:
+                        downloaded_blocks.append({"peer": peer, "index": block.index, "hash": block.hash})
 
                 candidate_chain = local_prefix + missing_blocks
-
-                old_chain = list(chain.chain)
-
-                replaced = chain.replace_chain_if_better(candidate_chain)
-
-                if replaced:
-                    block_store.put_many(chain.chain)
-                    refresh_transaction_index()
-
-                    mempool_recovery_result = recover_mempool_after_reorg(
-                        old_chain=old_chain,
-                        new_chain=chain.chain,
-                        reason=f"sync:{peer}",
-                    )
-
-                    mempool_recovery_results.append(
-                        {
-                            "peer": peer,
-                            "result": mempool_recovery_result,
-                        }
-                    )
-
-                    adopted = True
-                    current_work = chain.calculate_cumulative_work()
 
             except (urllib.error.URLError, TimeoutError, ValueError, KeyError, HttpJsonError) as error:
                 errors.append(
@@ -621,6 +749,30 @@ def create_app(data_dir: Path, advertised_url: str | None = None) -> Flask:
                         "error": str(error),
                     }
                 )
+                continue
+
+            old_chain = list(chain.chain)
+
+            replaced = chain.replace_chain_if_better(candidate_chain)
+
+            if replaced:
+                block_store.put_many(chain.chain)
+                refresh_transaction_index()
+
+                mempool_recovery_result = recover_mempool_after_reorg(
+                    old_chain=old_chain,
+                    new_chain=chain.chain,
+                    reason=f"sync:{peer}",
+                )
+
+                mempool_recovery_results.append(
+                    {
+                        "peer": peer,
+                        "result": mempool_recovery_result,
+                    }
+                )
+
+                adopted = True
 
         orphan_result = process_orphans()
         side_branch_result = try_adopt_side_branches()
@@ -1082,8 +1234,16 @@ def create_app(data_dir: Path, advertised_url: str | None = None) -> Flask:
             }
         ), 409
 
+    @app.post("/mine/cancel")
+    def cancel_mining():
+        if active_mining is None:
+            return jsonify({"cancelled": False, "error": "No active mining job."}), 404
+        active_mining.set()
+        return jsonify({"cancelled": True}), 202
+
     @app.post("/mine")
     def mine():
+        nonlocal active_mining, mining_waiters
         payload = request.get_json(silent=True) or {}
 
         miner_address = payload.get("miner_address")
@@ -1098,15 +1258,47 @@ def create_app(data_dir: Path, advertised_url: str | None = None) -> Flask:
         if max_transactions is not None and not is_integer(max_transactions, 0, MAX_BLOCK_TRANSACTIONS - 1):
             return jsonify({"error": f"max_transactions must be between 0 and {MAX_BLOCK_TRANSACTIONS - 1}."}), 400
 
-        old_height = len(chain.chain) - 1
+        # Queue at most three other requests; wait without holding the node
+        # lock. Existing low-difficulty concurrent mining remains serialized.
+        if active_mining is not None:
+            if mining_waiters >= 3:
+                return jsonify({"mined": False, "error": "Mining queue full."}), 429
+            mining_waiters += 1
+            try:
+                ready = mining_condition.wait_for(
+                    lambda: active_mining is None or persistence_failed or closing,
+                    timeout=10,
+                )
+                if persistence_failed or closing:
+                    return unavailable()
+                if not ready:
+                    return jsonify({"mined": False, "error": "Mining queue wait timed out."}), 429
+            finally:
+                mining_waiters -= 1
 
-        added = chain.mine_pending_transactions(
-            miner_address=miner_address,
-            max_transactions=max_transactions,
-        )
-
-        if not added:
-            return jsonify({"mined": False, "error": "Mining failed."}), 400
+        cancel = Event()
+        active_mining = cancel
+        try:
+            old_height = len(chain.chain) - 1
+            candidate = chain.prepare_mining_block(miner_address, max_transactions)
+            if candidate is None:
+                return jsonify({"mined": False, "error": "Mining candidate invalid."}), 400
+            deadline = time.monotonic() + 30
+            solved = unlocked_call(candidate.mine_bounded, cancelled=cancel.is_set, deadline=deadline)
+            if cancel.is_set():
+                return jsonify({"mined": False, "error": "Mining cancelled."}), 409
+            if not solved:
+                return jsonify({"mined": False, "error": "Mining budget exhausted."}), 409
+            if candidate.previous_hash != chain.latest_block().hash:
+                return jsonify({"mined": False, "error": "Mining candidate is stale."}), 409
+            # Revalidate against live consensus state; clean the current
+            # mempool, not the snapshot taken before computation.
+            accepted, message = chain.add_external_block(candidate)
+            if not accepted:
+                return jsonify({"mined": False, "error": message}), 409
+        finally:
+            active_mining = None
+            mining_condition.notify_all()
 
         latest_block = chain.latest_block()
         block_store.put(latest_block)
@@ -1168,6 +1360,8 @@ def create_app(data_dir: Path, advertised_url: str | None = None) -> Flask:
 
         if not added and message in {"Invalid peer URL.", "Cannot add self as peer."}:
             status_code = 400
+        elif not added and message == "Peer origin is not allowed.":
+            status_code = 403
 
         return jsonify(
             {
@@ -1300,13 +1494,12 @@ def create_app(data_dir: Path, advertised_url: str | None = None) -> Flask:
         if block_is_known(block.hash):
             return False, "Block already known or already stored as orphan."
 
-        if len(orphan_blocks) >= MAX_ORPHAN_BLOCKS:
-            oldest_hash = next(iter(orphan_blocks))
-            del orphan_blocks[oldest_hash]
-
         orphan_blocks[block.hash] = block
+        trim_pool(orphan_blocks, MAX_ORPHAN_BLOCKS)
         block_store.put(block)
         save_orphan_pool()
+        if block.hash not in orphan_blocks:
+            return False, "Orphan pool capacity; candidate not retained."
         return True, "Orphan block stored."
 
     def orphan_summary(block: Block) -> dict[str, Any]:
@@ -1450,14 +1643,12 @@ def create_app(data_dir: Path, advertised_url: str | None = None) -> Flask:
         if side_branch_block_is_known(block.hash):
             return False, "Block already known or already stored as side branch."
 
-        if len(side_branch_blocks) >= MAX_SIDE_BRANCH_BLOCKS:
-            oldest_hash = next(iter(side_branch_blocks))
-            del side_branch_blocks[oldest_hash]
-
         side_branch_blocks[block.hash] = block
+        trim_pool(side_branch_blocks, MAX_SIDE_BRANCH_BLOCKS)
         block_store.put(block)
         save_side_branch_pool()
-
+        if block.hash not in side_branch_blocks:
+            return False, "Side-branch pool capacity; candidate not retained."
         return True, "Side-branch block stored."
 
     def get_side_branch_tip_hashes() -> list[str]:
@@ -1619,83 +1810,74 @@ def create_app(data_dir: Path, advertised_url: str | None = None) -> Flask:
             "transaction_count": len(block.transactions),
         }
 
-    def compute_header_hash(header: dict[str, Any]) -> str:
-        header_data = {
-            "index": header["index"],
-            "previous_hash": header["previous_hash"],
-            "merkle_root": header["merkle_root"],
-            "difficulty": header["difficulty"],
-            "timestamp": header["timestamp"],
-            "nonce": header["nonce"],
-        }
+    def contextual_headers(prefix, headers, limit):
+        return validate_suffix(
+            prefix, headers, chain._calculate_expected_difficulty_for_index, limit=limit
+        )
 
-        return __import__("hashlib").sha3_256(
-            json.dumps(
-                header_data,
-                sort_keys=True,
-                separators=(",", ":"),
-            ).encode()
-        ).hexdigest()
+    def fetch_legacy_headers(peer, local_snapshot, fetch):
+        headers = fetch(f"{peer}/headers").get("headers")
+        if not isinstance(headers, list) or not headers:
+            raise ValueError("Empty or invalid legacy headers.")
+        contextual_headers([], headers, MAX_LEGACY_HEADERS)
+        if headers[0]["hash"] != local_snapshot[0].hash:
+            raise ValueError("Peer headers have a different genesis block.")
+        common = next((h["index"] for h in reversed(headers)
+                       if h["index"] < len(local_snapshot)
+                       and local_snapshot[h["index"]].hash == h["hash"]), None)
+        if common is None:
+            raise ValueError("No common ancestor found.")
+        return local_snapshot[:common + 1], headers[common + 1:common + 1 + MAX_SYNC_HEADERS]
 
-    def validate_headers(headers: list[dict[str, Any]]) -> tuple[bool, str]:
-        if not isinstance(headers, list) or not headers or len(headers) > 10000:
-            return False, "Header list is empty, invalid, or exceeds 10000 entries."
+    def fetch_batched_headers(status, local_snapshot, fetch):
+        tip = status["latest_hash"]
+        total = status["height"] + 1
+        if not is_hex(tip, 64):
+            raise ValueError("Invalid batched peer tip.")
+        locator = build_locator(local_snapshot)
+        peer = status["peer"]
+        params = {"locator": ",".join(locator), "tip": tip, "limit": min(HEADER_BATCH_SIZE, MAX_SYNC_HEADERS)}
+        collected = []
+        prefix = None
+        offset = None
+        while len(collected) < MAX_SYNC_HEADERS:
+            page = fetch(f"{peer}/headers/batch?" + urlencode(params))
+            if page.get("tip_hash") != tip or page.get("total") != total:
+                raise ValueError("Peer header tip changed during synchronization.")
+            if prefix is None:
+                anchor = page.get("anchor")
+                if not isinstance(anchor, dict):
+                    raise ValueError("Missing common ancestor anchor.")
+                index, block_hash = anchor.get("index"), anchor.get("hash")
+                if (not is_integer(index, 0, len(local_snapshot) - 1)
+                        or block_hash not in locator or local_snapshot[index].hash != block_hash):
+                    raise ValueError("Peer selected an invalid common ancestor.")
+                prefix = local_snapshot[:index + 1]
+                offset = index + 1
+            if type(page.get("offset")) is not int or page["offset"] != offset or offset > total:
+                raise ValueError("Unexpected header page offset.")
+            headers = page.get("headers")
+            expected_count = min(params["limit"], total - offset)
+            if not isinstance(headers, list) or len(headers) != expected_count:
+                raise ValueError("Incomplete or oversized header page.")
+            # BlockHeader objects have no stored hash; the last validated
+            # remote header carries the parent hash for the next page.
+            # Validate the accumulated suffix against the immutable local prefix.
+            collected.extend(headers)
+            contextual_headers(prefix, collected, MAX_SYNC_HEADERS)
+            offset += len(headers)
+            if page.get("next_offset") != (offset if offset < total else None):
+                raise ValueError("Invalid continuation offset.")
+            if offset == total:
+                if (collected[-1]["hash"] if collected else prefix[-1].hash) != tip:
+                    raise ValueError("Final header does not match pinned tip.")
+                break
+            if not headers:
+                raise ValueError("Header page did not make progress.")
+            params = {"offset": offset, "tip": tip,
+                      "limit": min(HEADER_BATCH_SIZE, MAX_SYNC_HEADERS - len(collected))}
+        return prefix, collected
 
-        for position, header in enumerate(headers):
-            try:
-                validate_header(header)
-            except ValueError as error:
-                return False, str(error)
-            required_fields = {
-                "index",
-                "previous_hash",
-                "merkle_root",
-                "difficulty",
-                "timestamp",
-                "nonce",
-                "hash",
-            }
-
-            missing_fields = required_fields - set(header.keys())
-
-            if missing_fields:
-                return False, f"Header is missing fields: {sorted(missing_fields)}"
-
-            if not is_hex(header["hash"], 64):
-                return False, "Invalid header hash format."
-            expected_hash = compute_header_hash(header)
-
-            if header["hash"] != expected_hash:
-                return False, f"Invalid header hash at position {position}."
-
-            if not header["hash"].startswith("0" * header["difficulty"]):
-                return False, f"Invalid Proof of Work at position {position}."
-
-            if header["index"] != position:
-                return False, f"Invalid header index at position {position}."
-
-            if position > 0:
-                previous_header = headers[position - 1]
-
-                if header["previous_hash"] != previous_header["hash"]:
-                    return False, f"Broken header link at position {position}."
-
-        return True, "Headers are valid."
-
-    def find_common_header_index(peer_headers: list[dict[str, Any]]) -> int | None:
-        local_hash_to_index = {
-            block.hash: index
-            for index, block in enumerate(chain.chain)
-        }
-
-        for peer_header in reversed(peer_headers):
-            peer_hash = peer_header["hash"]
-
-            if peer_hash in local_hash_to_index:
-                return local_hash_to_index[peer_hash]
-
-        return None
-    
     @app.get("/side-branches")
     def get_side_branches():
         return jsonify(
@@ -1710,8 +1892,43 @@ def create_app(data_dir: Path, advertised_url: str | None = None) -> Flask:
             }
         )
     
+    @app.get("/headers/batch")
+    def get_header_batch():
+        tip = request.args.get("tip")
+        if tip != chain.latest_block().hash:
+            return jsonify({"error": "Header tip changed; restart synchronization."}), 409
+        try:
+            limit = int(request.args.get("limit", HEADER_BATCH_SIZE))
+            if not 1 <= limit <= HEADER_BATCH_SIZE:
+                raise ValueError("Invalid header batch limit.")
+            raw_locator = request.args.get("locator")
+            anchor = None
+            if raw_locator is not None:
+                locator = raw_locator.split(",")
+                if "offset" in request.args or not 1 <= len(locator) <= MAX_LOCATOR_HASHES or not all(is_hex(h, 64) for h in locator):
+                    raise ValueError("Invalid block locator.")
+                indexes = {block.hash: block.index for block in chain.chain}
+                match = next((h for h in locator if h in indexes), None)
+                if match is None:
+                    return jsonify({"error": "No common ancestor."}), 409
+                offset = indexes[match] + 1
+                anchor = {"index": indexes[match], "hash": match}
+            else:
+                offset = int(request.args["offset"])
+            total = len(chain.chain)
+            if not 0 <= offset <= total:
+                raise ValueError("Invalid header offset.")
+        except (ValueError, KeyError):
+            return jsonify({"error": "Invalid header batch query."}), 400
+        end = min(total, offset + limit)
+        return jsonify({"tip_hash": tip, "total": total, "offset": offset,
+                        "anchor": anchor, "next_offset": end if end < total else None,
+                        "headers": [block_header_summary(block) for block in chain.chain[offset:end]]})
+
     @app.get("/headers")
     def get_headers():
+        if len(chain.chain) > MAX_LEGACY_HEADERS:
+            return jsonify({"error": "Use the bounded /headers/batch endpoint."}), 413
         return jsonify(
             {
                 "summary": chain_summary(),
@@ -1747,6 +1964,7 @@ def create_app(data_dir: Path, advertised_url: str | None = None) -> Flask:
     register_explorer(app, chain, transaction_index, reorg_history)
     process_orphans()
     try_adopt_side_branches()
+    checkpoint()
     return app
 
 def parse_args() -> argparse.Namespace:
@@ -1779,10 +1997,21 @@ def parse_args() -> argparse.Namespace:
         help="URL this node announces to peers, example: http://node1:5000",
     )
 
-    return parser.parse_args()
+    parser.add_argument("--storage-backend", choices=("json", "sqlite"), default="json",
+                        help="Explicit state backend (default: json; SQLite uses state.db)")
+    parser.add_argument("--allow-peer", action="append", default=None,
+                        help="Restrict outbound peers to these exact HTTP(S) origins (repeatable)")
+    parser.add_argument("--archive-extra-limit", type=int, default=None,
+                        help="Opt-in retention cap for unreferenced archive blocks (backup first)")
+    parser.add_argument("--deny-all-peers", action="store_true",
+                        help="Disable all outbound peer origins")
+    args = parser.parse_args()
+    if args.deny_all_peers and args.allow_peer:
+        parser.error("--deny-all-peers conflicts with --allow-peer")
+    return args
 
 
-def main() -> None:
+def main() -> int:
     args = parse_args()
 
     if args.data_dir is None:
@@ -1792,25 +2021,25 @@ def main() -> None:
 
     advertised_url = args.advertised_url
 
-    app = create_app(
-        data_dir=data_dir,
-        advertised_url=advertised_url,
-    )
+    try:
+        with owned_app(data_dir, advertised_url, storage_backend=args.storage_backend,
+                       admin_token=os.environ.get("QCHAIN_ADMIN_TOKEN"),
+                       allowed_peers=[] if args.deny_all_peers else args.allow_peer,
+                       archive_extra_limit=args.archive_extra_limit) as app:
+            print(f"{PROJECT_NAME} node")
+            print("-" * (len(PROJECT_NAME) + 5))
+            print(f"Host: {args.host}")
+            print(f"Port: {args.port}")
+            print(f"Advertised URL: {advertised_url}")
+            print(f"Data directory: {data_dir}")
+            print(f"Status: http://{args.host}:{args.port}/status")
 
-    print(f"{PROJECT_NAME} node")
-    print("-" * (len(PROJECT_NAME) + 5))
-    print(f"Host: {args.host}")
-    print(f"Port: {args.port}")
-    print(f"Advertised URL: {advertised_url}")
-    print(f"Data directory: {data_dir}")
-    print(f"Status: http://{args.host}:{args.port}/status")
-
-    app.run(
-        host=args.host,
-        port=args.port,
-        debug=False,
-    )
+            app.run(host=args.host, port=args.port, debug=False, use_reloader=False)
+    except (OSError, ValueError, StatePersistenceError) as error:
+        print(f"Error: {error}", file=sys.stderr)
+        return 1
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
