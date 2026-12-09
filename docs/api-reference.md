@@ -142,3 +142,7 @@ Peer GET/POST calls normally have a 5-second socket timeout; discovery uses
 3 seconds. Response bodies are capped at 16 MiB. Header sync accepts at most
 10,000 headers. These bounds suit a small prototype and are not a scalable
 public-network protocol.
+
+## Optional operator authorization
+
+See [network security](network-security.md) for the opt-in Bearer token on administrative POST routes, peer-origin policy and unchanged peer protocol.

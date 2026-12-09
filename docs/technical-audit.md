@@ -40,6 +40,12 @@ Severity: High = plausible major availability, integrity or key-loss impact; Med
 
 ### A01 — Network trust boundary
 
+003-A follow-up: opt-in operator authentication, explicit origin allowlist,
+startup/discovery filtering and no-redirect/no-proxy HTTP transport mitigate
+the trusted-testnet risks. See [network security](network-security.md) for
+the security review and DNS/trust/timeout limitations. A01 remains open
+for public-network admission and total resource budgets.
+
 Evidence: src/node.py:136–162, 272–292, 1151–1244; src/http_client.py:_request.
 URL normalization is syntactic, not an outbound destination policy. Peer registration/discovery can accept destinations outside the intended network; standard urllib follows redirects by default. Administration (peer changes, discovery, sync and mining) has no authentication. This is an acknowledged trusted-testnet limitation, but a blocker for public deployment.
 

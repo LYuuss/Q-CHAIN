@@ -71,6 +71,9 @@ startup and a reproducible snapshot benchmark. See
 [operational validation](storage-validation.md). JSON remains the default;
 A03 remains open for JSON and until the SQLite validation gates are reviewed.
 
+003-A adds opt-in operator authentication and exact peer-origin allowlisting,
+with direct no-redirect/no-proxy transport. See [network security](network-security.md).
+003-B mining and remaining request budgets are still pending.
 A01/A02 block deployment to an untrusted network. Until then, keep the
 trusted local testnet boundary. Each mission may be split into small PRs
 against the development branch; protocol changes require separate approval.

@@ -1,4 +1,5 @@
 import argparse
+import os
 import sys
 from contextlib import contextmanager
 from copy import deepcopy
@@ -30,6 +31,7 @@ from storage_utils import StatePersistenceError, write_state_json, read_json_or_
 from state_lock import state_directory_lock
 from runtime_storage import SQLiteNodeWorkspace, require_backend
 from http_client import fetch_json, post_json, HttpJsonError
+from network_policy import NetworkPolicy
 from validation import (
     is_address,
     is_hex,
@@ -179,10 +181,12 @@ def extract_peer_url(payload: dict) -> str | None:
     return normalize_peer_url(peer_url)
 
 @contextmanager
-def owned_app(data_dir: Path, advertised_url: str | None = None, *, storage_backend: str = "json"):
+def owned_app(data_dir: Path, advertised_url: str | None = None, *, storage_backend: str = "json",
+              admin_token: str | None = None, allowed_peers: list[str] | None = None):
     """Hold directory ownership around startup and the entire server lifetime."""
     with state_directory_lock(data_dir) as directory:
-        app = create_app(directory, advertised_url, storage_backend=storage_backend)
+        app = create_app(directory, advertised_url, storage_backend=storage_backend,
+                         admin_token=admin_token, allowed_peers=allowed_peers)
         try:
             yield app
         finally:
@@ -191,8 +195,16 @@ def owned_app(data_dir: Path, advertised_url: str | None = None, *, storage_back
             app.extensions["qchain_close_state"]()
 
 
-def create_app(data_dir: Path, advertised_url: str | None = None, *, storage_backend: str = "json") -> Flask:
+def create_app(data_dir: Path, advertised_url: str | None = None, *, storage_backend: str = "json",
+               admin_token: str | None = None, allowed_peers: list[str] | None = None) -> Flask:
     """Low-level factory; server hosts must hold state_directory_lock (see owned_app)."""
+    allowed_origins = None
+    if allowed_peers is not None:
+        normalized = [normalize_peer_url(peer) for peer in allowed_peers]
+        if None in normalized:
+            raise ValueError("Invalid origin in peer allowlist.")
+        allowed_origins = frozenset(normalized)
+    policy = NetworkPolicy(admin_token, allowed_origins)
     normalized_advertised_url = normalize_peer_url(advertised_url)
     if advertised_url is not None and normalized_advertised_url is None:
         raise ValueError("Invalid advertised URL: expected an HTTP(S) origin.")
@@ -222,6 +234,7 @@ def create_app(data_dir: Path, advertised_url: str | None = None, *, storage_bac
         if any(normalize_peer_url(peer) != peer for peer in peers):
             raise StatePersistenceError("SQLite state contains invalid peer origins.")
         peers.discard(normalized_advertised_url)
+        peers = {peer for peer in peers if policy.permits_origin(peer)}
         orphan_blocks = {key: block_store.blocks[key] for key in previous.orphans} if previous else {}
         side_branch_blocks = {key: block_store.blocks[key] for key in previous.side_branches} if previous else {}
         if len(orphan_blocks) > MAX_ORPHAN_BLOCKS or len(side_branch_blocks) > MAX_SIDE_BRANCH_BLOCKS:
@@ -255,6 +268,7 @@ def create_app(data_dir: Path, advertised_url: str | None = None, *, storage_bac
             for peer in sorted(loaded_peers)[:32]
             if (normalized_peer := normalize_peer_url(peer)) is not None
             and normalized_peer != normalized_advertised_url
+            and policy.permits_origin(normalized_peer)
         }
 
         save_peers(peers_path, peers)
@@ -321,6 +335,12 @@ def create_app(data_dir: Path, advertised_url: str | None = None, *, storage_bac
         g.state_locked = True
         if persistence_failed or closing:
             return unavailable()
+        if request.method == "POST" and not policy.permits_admin(
+            request.endpoint, request.headers.get("Authorization")
+        ):
+            return jsonify({"error": "Operator authorization required."}), 401, {
+                "WWW-Authenticate": "Bearer"
+            }
         if request.method == "POST" and (request.content_length or request.is_json):
             payload = request.get_json(silent=True)
             if not isinstance(payload, dict):
@@ -358,6 +378,8 @@ def create_app(data_dir: Path, advertised_url: str | None = None, *, storage_bac
         return jsonify({"error": "Request body exceeds the size limit."}), 413
 
     def network_call(function, *args, **kwargs):
+        url = args[0] if args else kwargs.get("url")
+        policy.require_outbound(url, normalize_peer_url)
         # Commit local state before I/O; peers must be able to call back while
         # this request waits on their response (including triangle broadcasts).
         locked = has_request_context() and g.get("state_locked", False)
@@ -378,6 +400,9 @@ def create_app(data_dir: Path, advertised_url: str | None = None, *, storage_bac
 
         if normalized_peer is None:
             return False, "Invalid peer URL.", None
+
+        if not policy.permits_origin(normalized_peer):
+            return False, "Peer origin is not allowed.", normalized_peer
 
         self_urls = {normalized_advertised_url}
         if has_request_context():
@@ -1281,6 +1306,8 @@ def create_app(data_dir: Path, advertised_url: str | None = None, *, storage_bac
 
         if not added and message in {"Invalid peer URL.", "Cannot add self as peer."}:
             status_code = 400
+        elif not added and message == "Peer origin is not allowed.":
+            status_code = 403
 
         return jsonify(
             {
@@ -1895,7 +1922,14 @@ def parse_args() -> argparse.Namespace:
 
     parser.add_argument("--storage-backend", choices=("json", "sqlite"), default="json",
                         help="Explicit state backend (default: json; SQLite uses state.db)")
-    return parser.parse_args()
+    parser.add_argument("--allow-peer", action="append", default=None,
+                        help="Restrict outbound peers to these exact HTTP(S) origins (repeatable)")
+    parser.add_argument("--deny-all-peers", action="store_true",
+                        help="Disable all outbound peer origins")
+    args = parser.parse_args()
+    if args.deny_all_peers and args.allow_peer:
+        parser.error("--deny-all-peers conflicts with --allow-peer")
+    return args
 
 
 def main() -> int:
@@ -1909,7 +1943,9 @@ def main() -> int:
     advertised_url = args.advertised_url
 
     try:
-        with owned_app(data_dir, advertised_url, storage_backend=args.storage_backend) as app:
+        with owned_app(data_dir, advertised_url, storage_backend=args.storage_backend,
+                       admin_token=os.environ.get("QCHAIN_ADMIN_TOKEN"),
+                       allowed_peers=[] if args.deny_all_peers else args.allow_peer) as app:
             print(f"{PROJECT_NAME} node")
             print("-" * (len(PROJECT_NAME) + 5))
             print(f"Host: {args.host}")
