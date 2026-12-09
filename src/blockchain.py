@@ -383,6 +383,37 @@ class Blockchain:
         transactions: list[Transaction],
         miner_address: str,
     ) -> bool:
+        new_block = self._mining_candidate(transactions, miner_address)
+        temp_balances = self.balances.copy()
+        temp_nonces = self.nonces.copy()
+        if not self._apply_block_transactions(new_block, temp_balances, temp_nonces):
+            print("Invalid block. Rejected.")
+            return False
+
+        print(f"Mining block {new_block.index} with difficulty={new_block.difficulty}...")
+        new_block.mine()
+        print(f"Block mined: {new_block.hash}")
+        self.chain.append(new_block)
+        self.balances = temp_balances
+        self.nonces = temp_nonces
+        self.difficulty = self.calculate_next_difficulty()
+        return True
+
+    def prepare_mining_block(self, miner_address: str, max_transactions: int | None = None) -> Block | None:
+        """Build a detached candidate; caller owns synchronization while selecting."""
+        self.require_healthy()
+        if not is_address(miner_address):
+            raise ValueError("Invalid miner address.")
+        if max_transactions is None:
+            max_transactions = MAX_BLOCK_TRANSACTIONS - 1
+        if not is_integer(max_transactions, 0, MAX_BLOCK_TRANSACTIONS - 1):
+            raise ValueError("Invalid mining transaction limit.")
+        candidate = self._mining_candidate(self._select_mempool_transactions(max_transactions), miner_address)
+        if not self._apply_block_transactions(candidate, self.balances.copy(), self.nonces.copy()):
+            return None
+        return candidate
+
+    def _mining_candidate(self, transactions: list[Transaction], miner_address: str) -> Block:
         block_index = len(self.chain)
         total_fees = sum(tx.fee for tx in transactions)
 
@@ -394,12 +425,9 @@ class Blockchain:
 
         all_transactions = [coinbase] + transactions
 
-        temp_balances = self.balances.copy()
-        temp_nonces = self.nonces.copy()
-
         next_difficulty = self.calculate_next_difficulty()
 
-        new_block = Block(
+        return Block(
             index=block_index,
             previous_hash=self.latest_block().hash,
             transactions=[tx.to_dict() for tx in all_transactions],
@@ -407,30 +435,6 @@ class Blockchain:
             timestamp=max(time.time(), self.latest_block().timestamp),
         )
 
-        if not self._apply_block_transactions(
-            new_block,
-            temp_balances,
-            temp_nonces,
-        ):
-            print("Invalid block. Rejected.")
-            return False
-
-        print(
-            f"Mining block {block_index} with "
-            f"{len(transactions)} transaction(s), "
-            f"{total_fees} {COIN_NAME} fee(s), "
-            f"difficulty={next_difficulty}..."
-        )
-
-        new_block.mine()
-        print(f"Block mined: {new_block.hash}")
-
-        self.chain.append(new_block)
-        self.balances = temp_balances
-        self.nonces = temp_nonces
-        self.difficulty = self.calculate_next_difficulty()
-
-        return True
 
     def add_external_block(self, block: Block) -> tuple[bool, str]:
         return self._transition(Blockchain._stage_external_block, block, accepted=lambda result: result[0])

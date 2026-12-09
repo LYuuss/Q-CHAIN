@@ -9,7 +9,7 @@ import time
 import urllib.error
 from pathlib import Path
 from typing import Any
-from threading import RLock
+from threading import Condition, Event, RLock
 from urllib.parse import urlparse
 
 from flask import Flask, g, has_request_context, jsonify, request
@@ -289,6 +289,9 @@ def create_app(data_dir: Path, advertised_url: str | None = None, *, storage_bac
     app = Flask(__name__)
     app.config["MAX_CONTENT_LENGTH"] = MAX_JSON_BYTES
     state_lock = RLock()
+    mining_condition = Condition(state_lock)
+    active_mining = None
+    mining_waiters = 0
     persistence_failed = False
     closing = False
 
@@ -311,6 +314,9 @@ def create_app(data_dir: Path, advertised_url: str | None = None, *, storage_bac
         nonlocal closing
         with state_lock:
             closing = True
+            if active_mining is not None:
+                active_mining.set()
+            mining_condition.notify_all()
 
     app.extensions["qchain_close_state"] = close_state
 
@@ -326,6 +332,9 @@ def create_app(data_dir: Path, advertised_url: str | None = None, *, storage_bac
         # All request-side writes happen under state_lock. Keep it until teardown.
         if not closing:
             persistence_failed = True
+            if active_mining is not None:
+                active_mining.set()
+            mining_condition.notify_all()
             app.logger.error("Node quarantined: %s", error)
         return unavailable()
 
@@ -380,7 +389,10 @@ def create_app(data_dir: Path, advertised_url: str | None = None, *, storage_bac
     def network_call(function, *args, **kwargs):
         url = args[0] if args else kwargs.get("url")
         policy.require_outbound(url, normalize_peer_url)
-        # Commit local state before I/O; peers must be able to call back while
+        return unlocked_call(function, *args, **kwargs)
+
+    def unlocked_call(function, *args, **kwargs):
+        # Commit local state before I/O or detached computation; peers must be able to call back while
         # this request waits on their response (including triangle broadcasts).
         locked = has_request_context() and g.get("state_locked", False)
         if locked:
@@ -1220,8 +1232,16 @@ def create_app(data_dir: Path, advertised_url: str | None = None, *, storage_bac
             }
         ), 409
 
+    @app.post("/mine/cancel")
+    def cancel_mining():
+        if active_mining is None:
+            return jsonify({"cancelled": False, "error": "No active mining job."}), 404
+        active_mining.set()
+        return jsonify({"cancelled": True}), 202
+
     @app.post("/mine")
     def mine():
+        nonlocal active_mining, mining_waiters
         payload = request.get_json(silent=True) or {}
 
         miner_address = payload.get("miner_address")
@@ -1236,15 +1256,47 @@ def create_app(data_dir: Path, advertised_url: str | None = None, *, storage_bac
         if max_transactions is not None and not is_integer(max_transactions, 0, MAX_BLOCK_TRANSACTIONS - 1):
             return jsonify({"error": f"max_transactions must be between 0 and {MAX_BLOCK_TRANSACTIONS - 1}."}), 400
 
-        old_height = len(chain.chain) - 1
+        # Queue at most three other requests; wait without holding the node
+        # lock. Existing low-difficulty concurrent mining remains serialized.
+        if active_mining is not None:
+            if mining_waiters >= 3:
+                return jsonify({"mined": False, "error": "Mining queue full."}), 429
+            mining_waiters += 1
+            try:
+                ready = mining_condition.wait_for(
+                    lambda: active_mining is None or persistence_failed or closing,
+                    timeout=10,
+                )
+                if persistence_failed or closing:
+                    return unavailable()
+                if not ready:
+                    return jsonify({"mined": False, "error": "Mining queue wait timed out."}), 429
+            finally:
+                mining_waiters -= 1
 
-        added = chain.mine_pending_transactions(
-            miner_address=miner_address,
-            max_transactions=max_transactions,
-        )
-
-        if not added:
-            return jsonify({"mined": False, "error": "Mining failed."}), 400
+        cancel = Event()
+        active_mining = cancel
+        try:
+            old_height = len(chain.chain) - 1
+            candidate = chain.prepare_mining_block(miner_address, max_transactions)
+            if candidate is None:
+                return jsonify({"mined": False, "error": "Mining candidate invalid."}), 400
+            deadline = time.monotonic() + 30
+            solved = unlocked_call(candidate.mine_bounded, cancelled=cancel.is_set, deadline=deadline)
+            if cancel.is_set():
+                return jsonify({"mined": False, "error": "Mining cancelled."}), 409
+            if not solved:
+                return jsonify({"mined": False, "error": "Mining budget exhausted."}), 409
+            if candidate.previous_hash != chain.latest_block().hash:
+                return jsonify({"mined": False, "error": "Mining candidate is stale."}), 409
+            # Revalidate against live consensus state; clean the current
+            # mempool, not the snapshot taken before computation.
+            accepted, message = chain.add_external_block(candidate)
+            if not accepted:
+                return jsonify({"mined": False, "error": message}), 409
+        finally:
+            active_mining = None
+            mining_condition.notify_all()
 
         latest_block = chain.latest_block()
         block_store.put(latest_block)

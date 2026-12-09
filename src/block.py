@@ -4,7 +4,7 @@ import time
 from dataclasses import dataclass
 from typing import Any
 
-from validation import MAX_BLOCK_TRANSACTIONS, is_hex, validate_header
+from validation import MAX_BLOCK_TRANSACTIONS, MAX_INTEGER, is_hex, validate_header
 
 
 def canonical_json(data: Any) -> str:
@@ -131,19 +131,30 @@ class Block:
         return self.merkle_root == compute_merkle_root(self.transactions)
 
     def mine(self) -> None:
+        if not self._search_nonce():
+            raise ValueError("Block nonce space exhausted.")
+
+    def mine_bounded(self, *, cancelled, deadline: float) -> bool:
+        """Search this detached candidate until proof, cancellation or deadline."""
+        return self._search_nonce(cancelled=cancelled, deadline=deadline)
+
+    def _search_nonce(self, *, cancelled=lambda: False, deadline=float("inf")) -> bool:
         validate_header(self.to_dict()["header"])
         if not self.verify_merkle_root():
             self.header.merkle_root = compute_merkle_root(self.transactions)
 
         target = "0" * self.difficulty
 
-        while True:
+        while self.nonce <= MAX_INTEGER:
+            if cancelled() or time.monotonic() >= deadline:
+                return False
             self.hash = self.compute_hash()
-
             if self.hash.startswith(target):
-                break
-
+                return True
+            if self.nonce == MAX_INTEGER:
+                return False
             self.nonce += 1
+        return False
 
     def to_dict(self) -> dict[str, Any]:
         return {
