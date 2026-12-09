@@ -415,6 +415,11 @@ def command_node_connect(args) -> None:
     print("Node B response:")
     print_json(response_b)
 
+def command_node_cancel_mining(args) -> None:
+    node_url = normalize_node_url(args.node)
+    print_json(operator_post(f"{node_url}/mine/cancel", {}))
+
+
 def command_node_mine(args) -> None:
     node_url = normalize_node_url(args.node)
     miner_metadata = load_wallet_metadata(args.miner)
@@ -634,6 +639,10 @@ def build_parser() -> argparse.ArgumentParser:
     node_connect_parser.add_argument("node_a", help="First node port or URL, example: 5001")
     node_connect_parser.add_argument("node_b", help="Second node port or URL, example: 5002")
     node_connect_parser.set_defaults(func=command_node_connect)
+    cancel_mining_parser = subparsers.add_parser("node-cancel-mining", help="Cancel the active node mining job")
+    cancel_mining_parser.add_argument("node", help="Node port or URL")
+    cancel_mining_parser.set_defaults(func=command_node_cancel_mining)
+
     node_mine_parser = subparsers.add_parser(
         "node-mine",
         help="Mine pending transactions on an HTTP node",

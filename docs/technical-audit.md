@@ -53,6 +53,11 @@ Remediation: separate authenticated operator actions from peer protocol; explici
 
 ### A02 — Mining and lock contention
 
+003-B follow-up: HTTP mining uses detached candidate proof search outside
+the state lock, bounded admission/time, explicit cancellation and live
+tip/consensus revalidation. See network-security.md. Local CLI mining and
+other expensive consensus/index operations remain synchronous.
+
 Evidence: src/node.py:238–270, 1085–1114; src/block.py:mine; src/blockchain.py:319–371.
 Mining executes a potentially long nonce search while holding the shared request lock. Other reads and writes wait; a client timeout does not cancel the server operation. At maximum difficulty the expected work is substantial. Status validation also runs under this lock.
 

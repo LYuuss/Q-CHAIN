@@ -146,3 +146,5 @@ public-network protocol.
 ## Optional operator authorization
 
 See [network security](network-security.md) for the opt-in Bearer token on administrative POST routes, peer-origin policy and unchanged peer protocol.
+
+POST `/mine/cancel` requests cancellation of the active proof search (202; 404 when idle). `/mine` can return 409 for cancellation, stale work or search budget exhaustion and 429 for queue exhaustion. See [network security](network-security.md).

@@ -55,5 +55,22 @@ before untrusted deployment. DNS, TLS termination, environment secret
 handling, unauthenticated peer resource consumption and total request
 duration remain deployment concerns. Do not expose this node publicly.
 
-003-B covers bounded cancellable mining and lock contention. 004 covers
-sync/fork resilience. Neither is claimed by this slice.
+## 003-B: bounded cancellable mining
+
+POST /mine remains synchronous for compatibility, but candidate creation is
+separate from proof search. The node lock is released while searching; one
+active job and at most three queued requests are admitted. Queue wait is
+bounded to 10 seconds (429 on exhaustion); nonce search is bounded to 30
+seconds (409 on exhaustion/cancel/stale tip). No background worker persists
+after the request. POST /mine/cancel (operator-protected when configured)
+signals the active job, returning 202 or 404 when idle. CLI:
+`python src/qchain.py node-cancel-mining 5001`. Cancellation does not roll
+back a block already accepted. Shutdown/quarantine signals active work.
+The limit applies to node requests; the legacy local CLI still mines
+synchronously. Candidate validation and chain/index persistence still use
+the lock; this is not a global latency guarantee. A changed tip rejects stale
+work and a new pending transaction survives if not confirmed in the candidate.
+Normal low-difficulty concurrent submissions queue and build fresh candidates.
+Peer I/O remains outside the lock and existing persistence gates still apply.
+
+004 covers sync/fork resilience and aggregate network budgets remain open.
