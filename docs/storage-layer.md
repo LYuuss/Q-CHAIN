@@ -195,7 +195,9 @@ SQLite is an opt-in educational backend, not the new default. Use a supported
 local filesystem, cooperative writers and verified stopped backups. After
 SQLite writes, use C3 export for recovery to JSON rather than reopening a stale
 copy. Whole-snapshot commits and replay are intentionally simple; C5 further
-process-kill, operational recovery, and performance validation remains pending.
+process-kill and operational recovery coverage is described in
+[operational validation](storage-validation.md). SQLite remains opt-in.
+A process-kill test is not a physical power-loss or filesystem certification.
 
 ## Corrupt or missing chain files
 

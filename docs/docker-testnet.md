@@ -84,3 +84,20 @@ GitHub Actions builds the image, starts healthy nodes, and connects their peers.
 The standalone `python scripts/smoke_testnet.py` exercises real HTTP discovery,
 broadcasts, restart, balances, and header-first synchronization without Docker.
 See [validation notes](validation.md) for what was actually run for this milestone.
+
+## Opt-in SQLite testnet (C5)
+
+Stop the JSON testnet before using the same ports. The override uses
+separate bind mounts under data/docker-sqlite; it does not migrate JSON.
+
+```bash
+docker compose down
+docker compose -f docker-compose.yml -f docker-compose.sqlite.yml up -d --build --wait
+bash scripts/connect_docker_nodes.sh
+docker compose -f docker-compose.yml -f docker-compose.sqlite.yml down
+```
+
+Use the same file pair for subsequent restart/log/stop commands. Back up
+the SQLite directories separately; the existing JSON reset script is not
+a SQLite recovery procedure. CI checks both variants sequentially and
+verifies the SQLite peer set after restarting node1.

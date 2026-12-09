@@ -1,7 +1,8 @@
 # Mission 002-C — Transactional storage design
 
 Status: architecture and implementation plan; C1–C4 implement opt-in
-transactional storage, while C5 operational validation remains pending.
+transactional storage; C5 adds operational validation scenarios. See
+[operational validation](storage-validation.md) for scope and evidence gates.
 Baseline: dev/v0.2 at 5e66cae (Mission 002-B).
 Scope: A03, preserving the behavior and wire formats of v0.2.3-alpha. The
 maintainer must approve irreversible data changes or a breaking protocol
