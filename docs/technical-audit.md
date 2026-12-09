@@ -119,12 +119,21 @@ Remediation: bounded header batches, common-ancestor locator, contextual header 
 
 ### A07 — Unbounded block archive
 
+004-B follow-up: parent-aware pool caps and explicit opt-in auxiliary archive
+retention at checkpoints. Active blocks, pool membership and retained reorg
+endpoints are protected. The default preserves archives; this is not a disk
+quota or streaming startup parser. See sync-resilience.md.
+
 Evidence: src/node.py:1299–1310, 1449–1459; src/block_store.py:put, save.
 Evicting a block from an orphan/side-branch pool does not evict its copy from BlockStore. Archive size and full-file rewrite cost can grow even when pool counts remain bounded. Persisted pools are loaded without applying the runtime count caps at startup.
 
 Remediation: explicit retention policy, bounded startup loading, parent-aware eviction and archive pruning or disk quotas. Preserve active chain and necessary branch ancestry. Test sustained synthetic valid block intake, restart under caps, and fork adoption after pruning.
 
 ### A08 — Interleavings, fork pool and propagation
+
+004-A/B add pinned remote snapshots, current-work checks before downloading
+bodies, final revalidation and concurrent tip-change regressions. Deep fork
+staging, cross-pool ancestry and adversarial convergence remain open.
 
 Evidence: src/node.py:260–270, 493–615, 999–1021, 1321–1409, 1453–1503, 1527–1595.
 Releasing the lock during network calls avoids callback deadlock; state can change before control resumes. Final fork-choice revalidation mitigates stale candidates, but peer ranking and responses may reflect different snapshots. Pool eviction can detach descendants; attached orphans are intentionally not rebroadcast, and side-branch adoption may depend on later explicit sync.
