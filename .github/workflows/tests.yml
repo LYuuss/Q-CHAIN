@@ -20,16 +20,23 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: Set up Python
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: ${{ matrix.python }}
           cache: "pip"
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
+            constraints-ci.txt
 
       - name: Install dependencies
-        run: python -m pip install -r requirements.txt -r requirements-dev.txt
+        run: |
+          python -m pip install -c constraints-ci.txt -r requirements.txt -r requirements-dev.txt
+          python -m pip check
+          python -m pip freeze
 
       - name: Run tests
         run: |
@@ -50,8 +57,10 @@ jobs:
     name: Docker testnet startup
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    env:
+      QCHAIN_PYTHON_IMAGE: python:3.11-slim@sha256:7032841967d07aa3353905945dc186901c89b6b319c61425f4439f677a4a8a34
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Build and start healthy nodes
         run: docker compose up -d --build --wait
       - name: Connect peers

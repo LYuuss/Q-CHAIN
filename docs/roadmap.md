@@ -89,6 +89,10 @@ remain open. Independent Mission 006 work can proceed on v0.2.
 006-B adds incremental confirmed indexing, indexed address lookup and bounded
 explorer pagination. See [performance notes](performance.md). Full validation
 and snapshot writes remain measured follow-up work.
+006-C adds [build reproducibility controls](build-reproducibility.md): tested
+Python dependency constraints, immutable CI action revisions, a digest-pinned
+CI Docker base, and dependency consistency checks. Further decomposition,
+artifact-level locking and independent vulnerability review remain open.
 
 A01/A02 block deployment to an untrusted network. Until then, keep the
 trusted local testnet boundary. Each mission may be split into small PRs

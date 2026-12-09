@@ -191,6 +191,13 @@ Remediation: profile synthetic chains before selecting incremental indexing/data
 
 ### A13 — Maintainability and build reproducibility
 
+006-C follow-up: exact tested dependency constraints for CI and Docker, pinned
+CI action revisions and CI Docker image digest, dependency consistency checks,
+and an explicit update procedure. See build-reproducibility.md. Runtime
+orchestration is still large despite the focused policy/storage/sync modules
+introduced in earlier missions. Artifact hashes, platform-wide locking and
+independent vulnerability review remain open.
+
 Evidence: src/node.py (~1,816 lines), src/qchain.py (~817 lines), requirements*.txt, .github/workflows/tests.yml, Dockerfile.
 Large closure-based orchestration makes isolated testing and invariants harder to reason about. Dependencies are compatible ranges, not a lock; image and action tags are mutable. Existing CI is valuable.
 
