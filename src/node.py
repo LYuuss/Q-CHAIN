@@ -10,7 +10,7 @@ import urllib.error
 from pathlib import Path
 from typing import Any
 from threading import Condition, Event, RLock
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlencode
 
 from flask import Flask, g, has_request_context, jsonify, request
 
@@ -32,6 +32,9 @@ from state_lock import state_directory_lock
 from runtime_storage import SQLiteNodeWorkspace, require_backend
 from http_client import fetch_json, post_json, HttpJsonError
 from network_policy import NetworkPolicy
+from header_sync import (HEADER_BATCH_SIZE, MAX_LOCATOR_HASHES, MAX_SYNC_HEADERS,
+                         MAX_LEGACY_HEADERS, SYNC_TIMEOUT_SECONDS, MAX_SYNC_REQUESTS,
+                         build_locator, validate_suffix)
 from validation import (
     is_address,
     is_hex,
@@ -463,6 +466,7 @@ def create_app(data_dir: Path, advertised_url: str | None = None, *, storage_bac
             "height": len(chain.chain) - 1,
             "latest_hash": chain.latest_block().hash,
             "genesis_hash": chain.chain[0].hash,
+            "header_batch_version": 1,
             "next_block_difficulty": chain.calculate_next_difficulty(),
             "cumulative_work": chain.calculate_cumulative_work(),
             "target_block_time": chain.target_block_time,
@@ -596,13 +600,13 @@ def create_app(data_dir: Path, advertised_url: str | None = None, *, storage_bac
                 write_state_json(reorg_history_path, {"reorgs": reorg_history})
         return result
 
-    def get_sorted_peers_by_work() -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    def get_sorted_peers_by_work(fetch) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         peer_statuses = []
         errors = []
 
         for peer in sorted(peers):
             try:
-                status = network_call(fetch_json, f"{peer}/status")
+                status = fetch(f"{peer}/status")
                 if not is_integer(status.get("cumulative_work")) or not is_integer(status.get("height")):
                     raise ValueError("Peer status contains invalid height or cumulative work.")
 
@@ -612,6 +616,7 @@ def create_app(data_dir: Path, advertised_url: str | None = None, *, storage_bac
                         "height": status.get("height", 0),
                         "latest_hash": status.get("latest_hash"),
                         "genesis_hash": status.get("genesis_hash"),
+                        "header_batch_version": status.get("header_batch_version"),
                         "cumulative_work": status.get("cumulative_work", 0),
                         "valid": status.get("valid", False),
                     }
@@ -639,10 +644,20 @@ def create_app(data_dir: Path, advertised_url: str | None = None, *, storage_bac
         downloaded_blocks = []
         mempool_recovery_results = []
 
-        peer_statuses, status_errors = get_sorted_peers_by_work()
+        deadline = time.monotonic() + SYNC_TIMEOUT_SECONDS
+        remaining_calls = MAX_SYNC_REQUESTS
+
+        def fetch(url):
+            nonlocal remaining_calls
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or remaining_calls <= 0:
+                raise ValueError("Synchronization request budget exhausted.")
+            remaining_calls -= 1
+            return network_call(fetch_json, url, timeout=min(5, remaining))
+
+        peer_statuses, status_errors = get_sorted_peers_by_work(fetch)
         errors.extend(status_errors)
 
-        current_work = chain.calculate_cumulative_work()
         local_genesis_hash = chain.chain[0].hash
 
         for peer_status in peer_statuses:
@@ -671,71 +686,37 @@ def create_app(data_dir: Path, advertised_url: str | None = None, *, storage_bac
                 )
                 continue
 
-            if peer_work <= current_work:
+            if peer_work <= chain.calculate_cumulative_work():
                 continue
 
             try:
-                headers_data = network_call(fetch_json, f"{peer}/headers")
-                peer_headers = headers_data.get("headers", [])
-
-                headers_valid, headers_message = validate_headers(peer_headers)
-
-                if not headers_valid:
-                    errors.append(
-                        {
-                            "peer": peer,
-                            "error": headers_message,
-                        }
-                    )
+                local_snapshot = list(chain.chain)
+                if peer_status.get("header_batch_version") == 1:
+                    local_prefix, missing_headers = fetch_batched_headers(peer_status, local_snapshot, fetch)
+                else:
+                    local_prefix, missing_headers = fetch_legacy_headers(peer, local_snapshot, fetch)
+                candidate_work = chain.calculate_cumulative_work(local_prefix) + sum(
+                    16 ** header["difficulty"] for header in missing_headers
+                )
+                if not missing_headers or candidate_work <= chain.calculate_cumulative_work():
                     continue
 
-                if peer_headers[0]["hash"] != local_genesis_hash:
-                    errors.append(
-                        {
-                            "peer": peer,
-                            "error": "Peer headers have a different genesis block.",
-                        }
-                    )
-                    continue
-
-                common_index = find_common_header_index(peer_headers)
-
-                if common_index is None:
-                    errors.append(
-                        {
-                            "peer": peer,
-                            "error": "No common ancestor found.",
-                        }
-                    )
-                    continue
-
-                missing_headers = peer_headers[common_index + 1 :]
-
-                if not missing_headers:
-                    continue
-
-                local_prefix = list(chain.chain[: common_index + 1])
                 missing_blocks = []
-
                 for header in missing_headers:
                     block_hash = header["hash"]
-                    block_data = network_call(fetch_json, f"{peer}/blocks/{block_hash}")
-                    block = Block.from_dict(block_data["block"])
-
-                    if block.hash != block_hash:
-                        raise ValueError(
-                            f"Downloaded block hash mismatch: {block_hash}"
-                        )
-
+                    block = block_store.get(block_hash)
+                    downloaded = block is None
+                    if downloaded:
+                        block_data = fetch(f"{peer}/blocks/{block_hash}")
+                        block = Block.from_dict(block_data["block"])
+                    if block.hash != block_hash or not block.has_valid_proof() or any(
+                        block.to_dict()["header"].get(key) != header[key]
+                        for key in ("index", "previous_hash", "merkle_root", "difficulty", "timestamp", "nonce")
+                    ):
+                        raise ValueError(f"Downloaded or cached block does not match header: {block_hash}")
                     missing_blocks.append(block)
-
-                    downloaded_blocks.append(
-                        {
-                            "peer": peer,
-                            "index": block.index,
-                            "hash": block.hash,
-                        }
-                    )
+                    if downloaded:
+                        downloaded_blocks.append({"peer": peer, "index": block.index, "hash": block.hash})
 
                 candidate_chain = local_prefix + missing_blocks
 
@@ -770,7 +751,6 @@ def create_app(data_dir: Path, advertised_url: str | None = None, *, storage_bac
                 )
 
                 adopted = True
-                current_work = chain.calculate_cumulative_work()
 
         orphan_result = process_orphans()
         side_branch_result = try_adopt_side_branches()
@@ -1811,83 +1791,74 @@ def create_app(data_dir: Path, advertised_url: str | None = None, *, storage_bac
             "transaction_count": len(block.transactions),
         }
 
-    def compute_header_hash(header: dict[str, Any]) -> str:
-        header_data = {
-            "index": header["index"],
-            "previous_hash": header["previous_hash"],
-            "merkle_root": header["merkle_root"],
-            "difficulty": header["difficulty"],
-            "timestamp": header["timestamp"],
-            "nonce": header["nonce"],
-        }
+    def contextual_headers(prefix, headers, limit):
+        return validate_suffix(
+            prefix, headers, chain._calculate_expected_difficulty_for_index, limit=limit
+        )
 
-        return __import__("hashlib").sha3_256(
-            json.dumps(
-                header_data,
-                sort_keys=True,
-                separators=(",", ":"),
-            ).encode()
-        ).hexdigest()
+    def fetch_legacy_headers(peer, local_snapshot, fetch):
+        headers = fetch(f"{peer}/headers").get("headers")
+        if not isinstance(headers, list) or not headers:
+            raise ValueError("Empty or invalid legacy headers.")
+        contextual_headers([], headers, MAX_LEGACY_HEADERS)
+        if headers[0]["hash"] != local_snapshot[0].hash:
+            raise ValueError("Peer headers have a different genesis block.")
+        common = next((h["index"] for h in reversed(headers)
+                       if h["index"] < len(local_snapshot)
+                       and local_snapshot[h["index"]].hash == h["hash"]), None)
+        if common is None:
+            raise ValueError("No common ancestor found.")
+        return local_snapshot[:common + 1], headers[common + 1:common + 1 + MAX_SYNC_HEADERS]
 
-    def validate_headers(headers: list[dict[str, Any]]) -> tuple[bool, str]:
-        if not isinstance(headers, list) or not headers or len(headers) > 10000:
-            return False, "Header list is empty, invalid, or exceeds 10000 entries."
+    def fetch_batched_headers(status, local_snapshot, fetch):
+        tip = status["latest_hash"]
+        total = status["height"] + 1
+        if not is_hex(tip, 64):
+            raise ValueError("Invalid batched peer tip.")
+        locator = build_locator(local_snapshot)
+        peer = status["peer"]
+        params = {"locator": ",".join(locator), "tip": tip, "limit": min(HEADER_BATCH_SIZE, MAX_SYNC_HEADERS)}
+        collected = []
+        prefix = None
+        offset = None
+        while len(collected) < MAX_SYNC_HEADERS:
+            page = fetch(f"{peer}/headers/batch?" + urlencode(params))
+            if page.get("tip_hash") != tip or page.get("total") != total:
+                raise ValueError("Peer header tip changed during synchronization.")
+            if prefix is None:
+                anchor = page.get("anchor")
+                if not isinstance(anchor, dict):
+                    raise ValueError("Missing common ancestor anchor.")
+                index, block_hash = anchor.get("index"), anchor.get("hash")
+                if (not is_integer(index, 0, len(local_snapshot) - 1)
+                        or block_hash not in locator or local_snapshot[index].hash != block_hash):
+                    raise ValueError("Peer selected an invalid common ancestor.")
+                prefix = local_snapshot[:index + 1]
+                offset = index + 1
+            if type(page.get("offset")) is not int or page["offset"] != offset or offset > total:
+                raise ValueError("Unexpected header page offset.")
+            headers = page.get("headers")
+            expected_count = min(params["limit"], total - offset)
+            if not isinstance(headers, list) or len(headers) != expected_count:
+                raise ValueError("Incomplete or oversized header page.")
+            # BlockHeader objects have no stored hash; the last validated
+            # remote header carries the parent hash for the next page.
+            # Validate the accumulated suffix against the immutable local prefix.
+            collected.extend(headers)
+            contextual_headers(prefix, collected, MAX_SYNC_HEADERS)
+            offset += len(headers)
+            if page.get("next_offset") != (offset if offset < total else None):
+                raise ValueError("Invalid continuation offset.")
+            if offset == total:
+                if (collected[-1]["hash"] if collected else prefix[-1].hash) != tip:
+                    raise ValueError("Final header does not match pinned tip.")
+                break
+            if not headers:
+                raise ValueError("Header page did not make progress.")
+            params = {"offset": offset, "tip": tip,
+                      "limit": min(HEADER_BATCH_SIZE, MAX_SYNC_HEADERS - len(collected))}
+        return prefix, collected
 
-        for position, header in enumerate(headers):
-            try:
-                validate_header(header)
-            except ValueError as error:
-                return False, str(error)
-            required_fields = {
-                "index",
-                "previous_hash",
-                "merkle_root",
-                "difficulty",
-                "timestamp",
-                "nonce",
-                "hash",
-            }
-
-            missing_fields = required_fields - set(header.keys())
-
-            if missing_fields:
-                return False, f"Header is missing fields: {sorted(missing_fields)}"
-
-            if not is_hex(header["hash"], 64):
-                return False, "Invalid header hash format."
-            expected_hash = compute_header_hash(header)
-
-            if header["hash"] != expected_hash:
-                return False, f"Invalid header hash at position {position}."
-
-            if not header["hash"].startswith("0" * header["difficulty"]):
-                return False, f"Invalid Proof of Work at position {position}."
-
-            if header["index"] != position:
-                return False, f"Invalid header index at position {position}."
-
-            if position > 0:
-                previous_header = headers[position - 1]
-
-                if header["previous_hash"] != previous_header["hash"]:
-                    return False, f"Broken header link at position {position}."
-
-        return True, "Headers are valid."
-
-    def find_common_header_index(peer_headers: list[dict[str, Any]]) -> int | None:
-        local_hash_to_index = {
-            block.hash: index
-            for index, block in enumerate(chain.chain)
-        }
-
-        for peer_header in reversed(peer_headers):
-            peer_hash = peer_header["hash"]
-
-            if peer_hash in local_hash_to_index:
-                return local_hash_to_index[peer_hash]
-
-        return None
-    
     @app.get("/side-branches")
     def get_side_branches():
         return jsonify(
@@ -1902,8 +1873,43 @@ def create_app(data_dir: Path, advertised_url: str | None = None, *, storage_bac
             }
         )
     
+    @app.get("/headers/batch")
+    def get_header_batch():
+        tip = request.args.get("tip")
+        if tip != chain.latest_block().hash:
+            return jsonify({"error": "Header tip changed; restart synchronization."}), 409
+        try:
+            limit = int(request.args.get("limit", HEADER_BATCH_SIZE))
+            if not 1 <= limit <= HEADER_BATCH_SIZE:
+                raise ValueError("Invalid header batch limit.")
+            raw_locator = request.args.get("locator")
+            anchor = None
+            if raw_locator is not None:
+                locator = raw_locator.split(",")
+                if "offset" in request.args or not 1 <= len(locator) <= MAX_LOCATOR_HASHES or not all(is_hex(h, 64) for h in locator):
+                    raise ValueError("Invalid block locator.")
+                indexes = {block.hash: block.index for block in chain.chain}
+                match = next((h for h in locator if h in indexes), None)
+                if match is None:
+                    return jsonify({"error": "No common ancestor."}), 409
+                offset = indexes[match] + 1
+                anchor = {"index": indexes[match], "hash": match}
+            else:
+                offset = int(request.args["offset"])
+            total = len(chain.chain)
+            if not 0 <= offset <= total:
+                raise ValueError("Invalid header offset.")
+        except (ValueError, KeyError):
+            return jsonify({"error": "Invalid header batch query."}), 400
+        end = min(total, offset + limit)
+        return jsonify({"tip_hash": tip, "total": total, "offset": offset,
+                        "anchor": anchor, "next_offset": end if end < total else None,
+                        "headers": [block_header_summary(block) for block in chain.chain[offset:end]]})
+
     @app.get("/headers")
     def get_headers():
+        if len(chain.chain) > MAX_LEGACY_HEADERS:
+            return jsonify({"error": "Use the bounded /headers/batch endpoint."}), 413
         return jsonify(
             {
                 "summary": chain_summary(),

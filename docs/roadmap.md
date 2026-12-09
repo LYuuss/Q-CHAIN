@@ -75,6 +75,9 @@ A03 remains open for JSON and until the SQLite validation gates are reviewed.
 with direct no-redirect/no-proxy transport. See [network security](network-security.md).
 003-B adds bounded detached mining, cancellation and stale-tip revalidation.
 Aggregate network request budgets remain pending.
+004-A adds pinned locator-based header batches, contextual pre-download
+validation, bounded sync rounds and cached body reuse. See
+[sync resilience](sync-resilience.md); archive retention follows in 004-B.
 A01/A02 block deployment to an untrusted network. Until then, keep the
 trusted local testnet boundary. Each mission may be split into small PRs
 against the development branch; protocol changes require separate approval.

@@ -107,6 +107,11 @@ Remediation: specify an immutable network manifest and versioned network identif
 
 ### A06 — Header synchronization
 
+004-A follow-up: bounded locator-based batches with pinned remote tip,
+contextual retarget/timestamp checks, recomputed work and live final
+validation. See sync-resilience.md for legacy fallback, cooperative
+deadlines and deep-fork limitations.
+
 Evidence: src/node.py:486–623, 1640–1683, 1713–1724.
 Full header lists are fetched with a 10,000-entry validation limit; there is no paginated locator-based sync. Preliminary header checks validate shape, hash, PoW and linkage but not expected retarget/timestamp context. Final full-chain validation prevents invalid adoption, but unnecessary downloads remain possible. Peer status is a hint rather than proof, which is appropriate.
 
