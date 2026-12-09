@@ -1,6 +1,9 @@
 services:
   node1:
-    build: .
+    build:
+      context: .
+      args:
+        PYTHON_IMAGE: ${QCHAIN_PYTHON_IMAGE:-python:3.11-slim}
     container_name: qchain-node1
     command: python3 src/node.py --host 0.0.0.0 --port 5000 --advertised-url http://node1:5000
     ports:
@@ -9,7 +12,10 @@ services:
       - ./data/docker/node1:/app/data/nodes/node_5000
 
   node2:
-    build: .
+    build:
+      context: .
+      args:
+        PYTHON_IMAGE: ${QCHAIN_PYTHON_IMAGE:-python:3.11-slim}
     container_name: qchain-node2
     command: python3 src/node.py --host 0.0.0.0 --port 5000 --advertised-url http://node2:5000
     ports:
@@ -18,7 +24,10 @@ services:
       - ./data/docker/node2:/app/data/nodes/node_5000
 
   node3:
-    build: .
+    build:
+      context: .
+      args:
+        PYTHON_IMAGE: ${QCHAIN_PYTHON_IMAGE:-python:3.11-slim}
     container_name: qchain-node3
     command: python3 src/node.py --host 0.0.0.0 --port 5000 --advertised-url http://node3:5000
     ports:
