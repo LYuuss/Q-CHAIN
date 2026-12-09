@@ -80,6 +80,11 @@ validation, bounded sync rounds and cached body reuse. See
 [sync resilience](sync-resilience.md). 004-B adds parent-aware pool caps,
 opt-in auxiliary archive pruning and concurrent tip-change regression tests.
 Very deep forks, cross-pool ancestry and adversarial convergence remain open.
+Mission 005 delivers the [protocol identity and numeric policy proposal](protocol-identity-proposal.md)
+with deterministic encoding vectors. Activation, signed domain changes,
+monetary policy and migration require separate maintainer approval; A05/A09
+remain open. Independent Mission 006 work can proceed on v0.2.
+
 A01/A02 block deployment to an untrusted network. Until then, keep the
 trusted local testnet boundary. Each mission may be split into small PRs
 against the development branch; protocol changes require separate approval.

@@ -100,6 +100,9 @@ Remediation: distinguish exclusive creation from explicitly authorized password/
 
 ### A05 — Network identity and consensus parameters
 
+Mission 005 proposal: see [protocol identity](protocol-identity-proposal.md).
+No activation or signature/header change is approved or implemented.
+
 Evidence: src/blockchain.py:63–73, 102–146, 677–688; src/transaction.py:payload; src/node.py:496–523.
 Genesis identity depends on initial difficulty, not the full consensus parameter set. Nodes with the same genesis but divergent reward/retarget settings may disagree on validity. Transactions sign payload fields without an explicit network domain; across compatible networks with matching account state, replay is possible. Local nonces do not provide cross-network isolation.
 
@@ -141,6 +144,9 @@ Releasing the lock during network calls avoids callback deadlock; state can chan
 Remediation: explicit operation epochs or tip checks, coherent response semantics, ancestor-aware retention, and eventual convergence tests under out-of-order delivery, parallel sync, partitions and restarts. Define which propagation guarantees are intended; do not change fork choice without protocol review.
 
 ### A09 — Aggregate numeric and mempool policy
+
+Mission 005 specifies numeric policy alternatives and required boundary tests;
+no aggregate supply cap or consensus change has been selected.
 
 Evidence: src/validation.py:MAX_INTEGER; src/blockchain.py:211–270, 319–331, 462–470, 538–545.
 Individual transaction fields are bounded, but sums and account balances use unbounded Python integers. A set of individually valid high-fee transactions can exceed the allowed coinbase field range; a mining attempt then fails validation. This is a long-horizon boundary case rather than an observed current-testnet failure. Mempool admission also replays pending transactions and does not define replacement/expiry.
