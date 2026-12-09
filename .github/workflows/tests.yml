@@ -42,7 +42,9 @@ jobs:
 
       - name: Measure synthetic storage workload
         if: matrix.python == '3.12'
-        run: python scripts/benchmark_storage.py
+        run: |
+          python scripts/benchmark_storage.py
+          python scripts/benchmark_index.py
 
   docker:
     name: Docker testnet startup

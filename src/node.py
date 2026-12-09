@@ -465,7 +465,7 @@ def create_app(data_dir: Path, advertised_url: str | None = None, *, storage_bac
         return True, "Peer added.", normalized_peer
 
     def refresh_transaction_index() -> None:
-        transaction_index.rebuild_from_chain(chain.chain)
+        transaction_index.refresh_from_chain(chain.chain)
 
     def save_orphan_pool() -> None:
         if workspace is None:
@@ -526,14 +526,7 @@ def create_app(data_dir: Path, advertised_url: str | None = None, *, storage_bac
             if pending_tx.transaction_hash() == tx_hash:
                 return True
 
-        for block in chain.chain:
-            for tx_data in block.transactions:
-                existing_tx = Transaction.from_dict(tx_data)
-
-                if existing_tx.transaction_hash() == tx_hash:
-                    return True
-
-        return False
+        return transaction_index.has(tx_hash)
 
     def transaction_hashes_from_blocks(blocks: list[Block]) -> set[str]:
         transaction_hashes = set()
