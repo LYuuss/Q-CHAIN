@@ -263,7 +263,7 @@ def test_unexpected_auxiliary_error_does_not_commit_staged_chain(tmp_path, monke
     def fail(*args, **kwargs):
         raise ValueError("unexpected derived index failure")
 
-    monkeypatch.setattr(node.TransactionIndex, "rebuild_from_chain", fail)
+    monkeypatch.setattr(node.TransactionIndex, "append_block", fail)
     response = client.post("/mine", json={"miner_address": Wallet.generate().address})
     assert response.status_code == 503
     assert client.get("/health").status_code == 503

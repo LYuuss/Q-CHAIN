@@ -86,6 +86,9 @@ monetary policy and migration require separate maintainer approval; A05/A09
 remain open. Independent Mission 006 work can proceed on v0.2.
 006-A adds strict versioned keystore validation and snapshot-safe import/backup
 (A11); intentional concurrent wallet updates remain an operator concern.
+006-B adds incremental confirmed indexing, indexed address lookup and bounded
+explorer pagination. See [performance notes](performance.md). Full validation
+and snapshot writes remain measured follow-up work.
 
 A01/A02 block deployment to an untrusted network. Until then, keep the
 trusted local testnet boundary. Each mission may be split into small PRs

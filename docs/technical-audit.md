@@ -179,6 +179,11 @@ Remediation: strict versioned schema, validate and publish the exact same snapsh
 
 ### A12 — Scalability
 
+006-B follow-up: confirmed indexes append validated extensions, rebuild on
+forks, index address membership and paginate block/transaction views before
+serialization. See performance.md. Full status validation, snapshot writes,
+and broader profiling remain open.
+
 Evidence: src/node.py:312–342, 294–295; src/block_store.py:save; src/transaction_index.py:rebuild_from_chain, find_by_address; src/explorer.py:register_explorer.
 Status revalidates the whole chain; block writes rewrite the archive; index rebuilds scan the chain; explorer pagination materializes and sorts complete collections before slicing. Limits on response count do not bound computation.
 
