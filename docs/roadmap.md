@@ -77,7 +77,9 @@ with direct no-redirect/no-proxy transport. See [network security](network-secur
 Aggregate network request budgets remain pending.
 004-A adds pinned locator-based header batches, contextual pre-download
 validation, bounded sync rounds and cached body reuse. See
-[sync resilience](sync-resilience.md); archive retention follows in 004-B.
+[sync resilience](sync-resilience.md). 004-B adds parent-aware pool caps,
+opt-in auxiliary archive pruning and concurrent tip-change regression tests.
+Very deep forks, cross-pool ancestry and adversarial convergence remain open.
 A01/A02 block deployment to an untrusted network. Until then, keep the
 trusted local testnet boundary. Each mission may be split into small PRs
 against the development branch; protocol changes require separate approval.

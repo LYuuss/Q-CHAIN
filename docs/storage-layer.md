@@ -240,3 +240,7 @@ tracking; applying that deletion in an older checkout can remove unchanged
 tracked demo files. Valid old integer-based chains and v2 encrypted wallets are
 supported. Old chains that violate the stricter validation rules are rejected
 and left intact; there is no automatic consensus-data repair.
+
+## Optional auxiliary archive pruning
+
+After a verified backup, opt in with `--archive-extra-limit 512`. This can remove unreferenced historical block bodies. See [retention policy](sync-resilience.md#004-b-auxiliary-retention-and-concurrent-sync) for protected records and limits. Default archives remain intact.

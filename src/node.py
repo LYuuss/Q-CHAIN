@@ -32,6 +32,7 @@ from state_lock import state_directory_lock
 from runtime_storage import SQLiteNodeWorkspace, require_backend
 from http_client import fetch_json, post_json, HttpJsonError
 from network_policy import NetworkPolicy
+from archive_policy import trim_pool, prune_archive
 from header_sync import (HEADER_BATCH_SIZE, MAX_LOCATOR_HASHES, MAX_SYNC_HEADERS,
                          MAX_LEGACY_HEADERS, SYNC_TIMEOUT_SECONDS, MAX_SYNC_REQUESTS,
                          build_locator, validate_suffix)
@@ -185,11 +186,13 @@ def extract_peer_url(payload: dict) -> str | None:
 
 @contextmanager
 def owned_app(data_dir: Path, advertised_url: str | None = None, *, storage_backend: str = "json",
-              admin_token: str | None = None, allowed_peers: list[str] | None = None):
+              admin_token: str | None = None, allowed_peers: list[str] | None = None,
+              archive_extra_limit: int | None = None):
     """Hold directory ownership around startup and the entire server lifetime."""
     with state_directory_lock(data_dir) as directory:
         app = create_app(directory, advertised_url, storage_backend=storage_backend,
-                         admin_token=admin_token, allowed_peers=allowed_peers)
+                         admin_token=admin_token, allowed_peers=allowed_peers,
+                         archive_extra_limit=archive_extra_limit)
         try:
             yield app
         finally:
@@ -199,8 +202,11 @@ def owned_app(data_dir: Path, advertised_url: str | None = None, *, storage_back
 
 
 def create_app(data_dir: Path, advertised_url: str | None = None, *, storage_backend: str = "json",
-               admin_token: str | None = None, allowed_peers: list[str] | None = None) -> Flask:
+               admin_token: str | None = None, allowed_peers: list[str] | None = None,
+               archive_extra_limit: int | None = None) -> Flask:
     """Low-level factory; server hosts must hold state_directory_lock (see owned_app)."""
+    if archive_extra_limit is not None and not is_integer(archive_extra_limit, 0, 10000):
+        raise ValueError("Archive extra limit must be an integer between 0 and 10000.")
     allowed_origins = None
     if allowed_peers is not None:
         normalized = [normalize_peer_url(peer) for peer in allowed_peers]
@@ -281,6 +287,17 @@ def create_app(data_dir: Path, advertised_url: str | None = None, *, storage_bac
 
         side_branch_blocks = load_block_pool(side_branch_blocks_path)
         block_store.put_many(list(side_branch_blocks.values()))
+        active = {block.hash for block in chain.chain}
+        for key in list(side_branch_blocks):
+            if key in active:
+                del side_branch_blocks[key]
+        for key in list(orphan_blocks):
+            if key in active or key in side_branch_blocks:
+                del orphan_blocks[key]
+        trim_pool(orphan_blocks, MAX_ORPHAN_BLOCKS)
+        trim_pool(side_branch_blocks, MAX_SIDE_BRANCH_BLOCKS)
+        save_block_pool(orphan_blocks_path, orphan_blocks)
+        save_block_pool(side_branch_blocks_path, side_branch_blocks)
 
         if migrate_mempool:
             chain.mempool = load_transaction_pool(mempool_path)
@@ -299,6 +316,13 @@ def create_app(data_dir: Path, advertised_url: str | None = None, *, storage_bac
     closing = False
 
     def checkpoint():
+        if archive_extra_limit is not None:
+            removed = prune_archive(
+                block_store.blocks, (block.hash for block in chain.chain),
+                orphan_blocks, side_branch_blocks, reorg_history, archive_extra_limit,
+            )
+            if removed and workspace is None:
+                block_store.save()
         if workspace is not None:
             # Sync may have adopted a previously orphaned block; remove active
             # membership before the next network call, not just at request end.
@@ -361,9 +385,13 @@ def create_app(data_dir: Path, advertised_url: str | None = None, *, storage_bac
 
     @app.after_request
     def commit_state(response):
-        if workspace is None or not g.get("state_locked", False) or persistence_failed or closing:
+        if not g.get("state_locked", False) or persistence_failed or closing:
+            return response
+        if workspace is None and archive_extra_limit is None:
             return response
         if response.status_code >= 500:
+            if workspace is None:
+                return response
             return app.make_response(persistence_error(StatePersistenceError("Unexpected error in SQLite unit of work.")))
         if request.method != "POST":
             return response
@@ -485,6 +513,7 @@ def create_app(data_dir: Path, advertised_url: str | None = None, *, storage_bac
             "advertised_url": get_local_node_url(),
             "storage_path": str(chain_path),
             "block_store_size": block_store.count(),
+            "archive_extra_limit": archive_extra_limit,
             "block_store_path": str(block_store_path),
             "transaction_index_size": transaction_index.count(),
             "transaction_index_path": str(transaction_index_path),
@@ -1472,13 +1501,12 @@ def create_app(data_dir: Path, advertised_url: str | None = None, *, storage_bac
         if block_is_known(block.hash):
             return False, "Block already known or already stored as orphan."
 
-        if len(orphan_blocks) >= MAX_ORPHAN_BLOCKS:
-            oldest_hash = next(iter(orphan_blocks))
-            del orphan_blocks[oldest_hash]
-
         orphan_blocks[block.hash] = block
+        trim_pool(orphan_blocks, MAX_ORPHAN_BLOCKS)
         block_store.put(block)
         save_orphan_pool()
+        if block.hash not in orphan_blocks:
+            return False, "Orphan pool capacity; candidate not retained."
         return True, "Orphan block stored."
 
     def orphan_summary(block: Block) -> dict[str, Any]:
@@ -1622,14 +1650,12 @@ def create_app(data_dir: Path, advertised_url: str | None = None, *, storage_bac
         if side_branch_block_is_known(block.hash):
             return False, "Block already known or already stored as side branch."
 
-        if len(side_branch_blocks) >= MAX_SIDE_BRANCH_BLOCKS:
-            oldest_hash = next(iter(side_branch_blocks))
-            del side_branch_blocks[oldest_hash]
-
         side_branch_blocks[block.hash] = block
+        trim_pool(side_branch_blocks, MAX_SIDE_BRANCH_BLOCKS)
         block_store.put(block)
         save_side_branch_pool()
-
+        if block.hash not in side_branch_blocks:
+            return False, "Side-branch pool capacity; candidate not retained."
         return True, "Side-branch block stored."
 
     def get_side_branch_tip_hashes() -> list[str]:
@@ -1982,6 +2008,8 @@ def parse_args() -> argparse.Namespace:
                         help="Explicit state backend (default: json; SQLite uses state.db)")
     parser.add_argument("--allow-peer", action="append", default=None,
                         help="Restrict outbound peers to these exact HTTP(S) origins (repeatable)")
+    parser.add_argument("--archive-extra-limit", type=int, default=None,
+                        help="Opt-in retention cap for unreferenced archive blocks (backup first)")
     parser.add_argument("--deny-all-peers", action="store_true",
                         help="Disable all outbound peer origins")
     args = parser.parse_args()
@@ -2003,7 +2031,8 @@ def main() -> int:
     try:
         with owned_app(data_dir, advertised_url, storage_backend=args.storage_backend,
                        admin_token=os.environ.get("QCHAIN_ADMIN_TOKEN"),
-                       allowed_peers=[] if args.deny_all_peers else args.allow_peer) as app:
+                       allowed_peers=[] if args.deny_all_peers else args.allow_peer,
+                       archive_extra_limit=args.archive_extra_limit) as app:
             print(f"{PROJECT_NAME} node")
             print("-" * (len(PROJECT_NAME) + 5))
             print(f"Host: {args.host}")
