@@ -118,3 +118,8 @@ its exact network/encoding, monetary and activation specification before any
 incompatible change. Formal models can be developed independently of runtime
 activation. Cryptographic research is a terminal study milestone, not an
 authorization to integrate post-quantum signatures, useful work or ZK proofs.
+
+Formal groundwork: see [the abstract ledger and bounded verification](../formal/README.md).
+The [cryptographic feasibility study](cryptographic-research.md) records the
+three terminal research tracks and explicit non-implementation boundary.
+The proposed v0.3 consensus changes still require separate approval.
