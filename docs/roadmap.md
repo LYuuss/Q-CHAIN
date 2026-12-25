@@ -123,3 +123,15 @@ Formal groundwork: see [the abstract ledger and bounded verification](../formal/
 The [cryptographic feasibility study](cryptographic-research.md) records the
 three terminal research tracks and explicit non-implementation boundary.
 The proposed v0.3 consensus changes still require separate approval.
+
+### v0.3 — isolated network preparation
+
+The maintainer selected the isolated-network option A. Work is separated
+onto `dev/v0.3`, from the completed v0.2 research baseline. See the
+[review-draft protocol specification](protocol-v03-spec.md) and its
+[public codec vectors](protocol-v03-codec-vectors.json) for exact schema,
+domain-separated bytes and integer-millisecond headers. The inactive
+reference codec and tests do not alter v0.2 behavior or activate a network.
+Runtime ledger/header, storage, handshake and integration milestones remain
+gated on protocol review and end-to-end testing. Post-quantum signatures,
+useful work and zero-knowledge proofs remain research only.
