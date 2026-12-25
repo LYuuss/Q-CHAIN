@@ -1,0 +1,118 @@
+{
+  "manifest": {
+    "manifest_version": 1,
+    "protocol_version": 3,
+    "network_instance": "00000000000000000000000000000001",
+    "genesis_hash": "096615084443c59424bdd828b61423c940f6ac7e8b1730a33b9d192727b551b6",
+    "initial_difficulty": 1,
+    "mining_reward": 50,
+    "target_block_time_seconds": 10,
+    "difficulty_adjustment_interval": 5,
+    "min_difficulty": 1,
+    "max_difficulty": 8,
+    "max_block_transactions": 1000,
+    "max_future_block_seconds": 120,
+    "max_wire_integer": 9223372036854775807,
+    "pow": "sha3-256-leading-hex-zero-v1",
+    "retarget": "qchain-v03-ms-v1",
+    "signature": "ed25519-domain-v1",
+    "address": "sha3-256-public-hex-prefix40-v1",
+    "merkle": "sha3-256-duplicate-last-v1",
+    "transaction_encoding": "sorted-json-utf8-v1",
+    "block_header_encoding": "sorted-json-ms-domain-v1",
+    "amount_policy": "bounded-wire-arbitrary-precision-state-v1"
+  },
+  "network_id": "75eadbc1dfb4a424341b40410b28afe6e8d51ed1d3fc3c7052caa6746abdc88a",
+  "other_network_id": "1eff0199d46a2ea0561cff68ad2c400758173627d55519242d33f9b3e624a90f",
+  "genesis": {
+    "header": {
+      "index": 0,
+      "previous_hash": "0",
+      "merkle_root": "a7ffc6f8bf1ed76651c14756a061d662f580ff4de43b49fa82d80a4b80f8434a",
+      "difficulty": 1,
+      "timestamp": 0.0,
+      "nonce": 9
+    },
+    "hash": "096615084443c59424bdd828b61423c940f6ac7e8b1730a33b9d192727b551b6",
+    "transactions": []
+  },
+  "signing_payload": {
+    "sender": "8286aa5a4d594ea1e98dd05d07cd2aa62192a14ecf1ec490323b78006c65610a",
+    "receiver": "3434343434343434343434343434343434343434",
+    "amount": 5,
+    "fee": 1,
+    "nonce": 1
+  },
+  "signing_preimage_sha3_256": "f8eabe279bae85c6a13539b16792637a4313b1a8283769b1b653ea6ecf45ee41",
+  "transaction": {
+    "sender": "8286aa5a4d594ea1e98dd05d07cd2aa62192a14ecf1ec490323b78006c65610a",
+    "receiver": "3434343434343434343434343434343434343434",
+    "amount": 5,
+    "fee": 1,
+    "nonce": 1,
+    "signature": "2df2a0494fbf6acb97661f008804f07971267ad354bfc25cd7c27af7108caba6375bb1972a604e0a8ed8e87bb8eae1fed51978779b36793245c0d4e8edf92902",
+    "tx_version": 3,
+    "network_id": "75eadbc1dfb4a424341b40410b28afe6e8d51ed1d3fc3c7052caa6746abdc88a"
+  },
+  "transaction_hash": "c9a9bd16b9e42ba8ea359a35640d8fe0dd6c7486d9ae5b5978682ba50378d92a",
+  "first_block": {
+    "header": {
+      "index": 1,
+      "previous_hash": "096615084443c59424bdd828b61423c940f6ac7e8b1730a33b9d192727b551b6",
+      "merkle_root": "74185bf18e736bda39fc2d204a47aa282c1a8eb30e29b1d9cafc48ab80187b11",
+      "difficulty": 1,
+      "timestamp_ms": 10000,
+      "nonce": 1,
+      "block_version": 3,
+      "network_id": "75eadbc1dfb4a424341b40410b28afe6e8d51ed1d3fc3c7052caa6746abdc88a"
+    },
+    "hash": "0a187e6e85baecd651928db50db886de90640ea7fc84bd77f8cede055d85a132",
+    "transactions": [
+      {
+        "sender": "COINBASE",
+        "receiver": "7dbd405d13897abc7912ee29a992ce0e0a00687e",
+        "amount": 50,
+        "fee": 0,
+        "nonce": 1,
+        "signature": null,
+        "tx_version": 3,
+        "network_id": "75eadbc1dfb4a424341b40410b28afe6e8d51ed1d3fc3c7052caa6746abdc88a"
+      }
+    ]
+  },
+  "second_block": {
+    "header": {
+      "index": 2,
+      "previous_hash": "0a187e6e85baecd651928db50db886de90640ea7fc84bd77f8cede055d85a132",
+      "merkle_root": "4db14ce6d78441e26c6e8d50ea89cd5c87116d756e2209dada97aa5b26d22ae5",
+      "difficulty": 1,
+      "timestamp_ms": 20000,
+      "nonce": 1,
+      "block_version": 3,
+      "network_id": "75eadbc1dfb4a424341b40410b28afe6e8d51ed1d3fc3c7052caa6746abdc88a"
+    },
+    "hash": "0d7754cfa43548c507b24819c096a218115ba69f98a2a32eed8df1efe2a1d7bc",
+    "transactions": [
+      {
+        "sender": "COINBASE",
+        "receiver": "7dbd405d13897abc7912ee29a992ce0e0a00687e",
+        "amount": 51,
+        "fee": 0,
+        "nonce": 2,
+        "signature": null,
+        "tx_version": 3,
+        "network_id": "75eadbc1dfb4a424341b40410b28afe6e8d51ed1d3fc3c7052caa6746abdc88a"
+      },
+      {
+        "sender": "8286aa5a4d594ea1e98dd05d07cd2aa62192a14ecf1ec490323b78006c65610a",
+        "receiver": "3434343434343434343434343434343434343434",
+        "amount": 5,
+        "fee": 1,
+        "nonce": 1,
+        "signature": "2df2a0494fbf6acb97661f008804f07971267ad354bfc25cd7c27af7108caba6375bb1972a604e0a8ed8e87bb8eae1fed51978779b36793245c0d4e8edf92902",
+        "tx_version": 3,
+        "network_id": "75eadbc1dfb4a424341b40410b28afe6e8d51ed1d3fc3c7052caa6746abdc88a"
+      }
+    ]
+  }
+}

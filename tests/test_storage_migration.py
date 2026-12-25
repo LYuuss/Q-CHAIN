@@ -224,3 +224,40 @@ m.import_json(sys.argv[2],sys.argv[3])
     assert not target.exists()
     # Staging left by the dead process cannot be activated; retry uses a new directory.
     assert migration.import_json(source, target)["revision"] == 0
+
+
+def test_legacy_migration_refuses_v3_source_and_destination(tmp_path):
+    from protocol_v3 import NetworkManifest
+    from protocol_v3_storage import initialize_v3_store, JSON_NAME, SQLITE_NAME
+
+    source, _, _, _ = fixture_state(tmp_path)
+    vector_path = Path(__file__).resolve().parents[1] / "docs" / "protocol-v03-codec-vectors.json"
+    vector = json.loads(vector_path.read_text(encoding="utf-8"))
+    manifest = NetworkManifest.from_dict(vector["manifest"])
+    before_source = source_bytes(source)
+    legacy_db = tmp_path / "legacy-db" / "state.db"
+    migration.import_json(source, legacy_db)
+
+    for backend, name in (("json", JSON_NAME), ("sqlite", SQLITE_NAME)):
+        directory = tmp_path / ("v3-" + backend)
+        with initialize_v3_store(directory, backend, manifest, vector["genesis"]):
+            pass
+        snapshot = directory / name
+        before = snapshot.read_bytes()
+        with pytest.raises(StatePersistenceError, match="v0.3 state"):
+            migration.import_json(source, directory / "state.db")
+        with pytest.raises(StatePersistenceError, match="v0.3 state"):
+            migration.import_json(directory, tmp_path / "other" / "state.db")
+        with pytest.raises(StatePersistenceError, match="v0.3 state"):
+            migration.export_json(snapshot, tmp_path / "restored")
+        with pytest.raises(StatePersistenceError, match="v0.3 state"):
+            migration.export_json(legacy_db, directory / "nested" / "restored")
+        assert not (directory / "nested").exists()
+        assert snapshot.read_bytes() == before
+        assert not (directory / "state.db").exists()
+
+    target = tmp_path / "unused" / SQLITE_NAME
+    with pytest.raises(ValueError, match="Reserved"):
+        migration.import_json(source, target)
+    assert not target.exists()
+    assert source_bytes(source) == before_source

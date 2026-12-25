@@ -11,6 +11,7 @@ from block import Block
 from blockchain import Blockchain
 from sqlite_repository import SQLiteStateRepository
 from state_repository import NodeSnapshot
+from protocol_v3_storage import refuse_v3_directory
 from storage_utils import StatePersistenceError
 
 DATABASE_NAME = "state.db"
@@ -20,6 +21,8 @@ STATE_FILES = ("chain.json", "mempool.json", "block_index.json", "orphan_blocks.
 
 def require_backend(directory: Path, backend: str) -> Path:
     """Reject ambiguous activation before creating or modifying any state."""
+    refuse_v3_directory(directory)
+
     def present(name):
         path = directory / name
         return path.exists() or path.is_symlink()
