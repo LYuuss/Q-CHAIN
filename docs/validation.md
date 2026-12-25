@@ -1,4 +1,8 @@
-# v0.2.3-alpha validation and release notes
+# Historical v0.2.3-alpha validation and release notes
+
+This records the original alpha baseline, not the current runtime or latest
+CI evidence. See [v0.2 release readiness](v0.2-release-readiness.md) for the
+post-006 review. Historical limitations below describe that baseline.
 
 ## Base and scope
 
