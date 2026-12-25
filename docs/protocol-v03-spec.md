@@ -209,7 +209,7 @@ and signature constraints, not balances or transaction nonce progression.
 For example a valid envelope can contain a signed transfer from an
 unfunded account: the contextual ledger must reject it atomically.
 
-## 7. Persistence, handshake and activation gates (not implemented)
+## 7. Persistence, handshake and activation gates (runtime not implemented)
 
 1. **Startup/storage:** use an explicitly configured manifest and isolated
    empty data directory for initialization, and retain the manifest and ID
@@ -221,6 +221,9 @@ unfunded account: the contextual ledger must reject it atomically.
    unexpected files; do not overwrite or reset. Integrate with existing
    writer ownership and quarantine policies. Test crash/restart, backup
    restoration and deliberate cross-domain data swaps in both backends.
+   The [isolated snapshot repository](protocol-v03-storage.md) implements
+   the storage boundary and its standalone tests; full contextual replay
+   and runtime startup integration remain open.
 2. **Runtime consensus:** introduce versioned transaction/header types into
    the actual validator, mining and wallet paths, no fallback to v0.2.
    Serialize and reload exact objects, validate header/body and all context,
@@ -246,7 +249,8 @@ unfunded account: the contextual ledger must reject it atomically.
 
 ## 8. Evidence and limits
 
-`src/protocol_v3.py` is an isolated codec, imported only by its tests.
+`src/protocol_v3.py` is an isolated codec, used by its tests and the
+standalone v0.3 snapshot repository (not by active consensus).
 It provides immutable manifest validation, strict JSON decoding, domain
 separated signing bytes, transaction IDs, Merkle roots, header hashes,
 pinned genesis and stateless envelope verification, fee/work bounds.
