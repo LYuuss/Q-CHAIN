@@ -68,11 +68,23 @@ def decode_json(data):
     if type(data) is not bytes or len(data) > MAX_JSON_BYTES:
         raise ValueError("Invalid protocol JSON bytes or size.")
     try:
-        text = data.decode("utf-8")
+        return decode_json_text(data.decode("utf-8"))
+    except UnicodeError as exc:
+        raise ValueError("Invalid protocol JSON.") from exc
+
+
+def decode_json_text(text):
+    """Strict syntax for trusted local snapshots, without a network byte cap.
+
+    Network callers MUST use decode_json instead: full chain snapshots can
+    exceed one HTTP message's size, but network input must remain bounded.
+    """
+    _require(type(text) is str, "Expected JSON text.")
+    try:
         _check_json_depth(text)
         return json.loads(text, object_pairs_hook=_unique_pairs,
                           parse_constant=_invalid_constant, parse_float=_legacy_genesis_float)
-    except (UnicodeError, RecursionError) as exc:
+    except RecursionError as exc:
         raise ValueError("Invalid protocol JSON.") from exc
 
 

@@ -135,3 +135,11 @@ reference codec and tests do not alter v0.2 behavior or activate a network.
 Runtime ledger/header, storage, handshake and integration milestones remain
 gated on protocol review and end-to-end testing. Post-quantum signatures,
 useful work and zero-knowledge proofs remain research only.
+
+Mission 008 implements the [isolated v0.3 snapshot repository](protocol-v03-storage.md):
+explicit genesis-only initialization, pinned manifest and ID, full JSON
+or SQLite snapshots, revision ownership, fail-closed persistence and
+restart/restore tests. The legacy backend selector and import/export
+refuse reserved v0.3 files on this development branch. This is a new
+storage schema, not an automatic migration. Contextual ledger replay,
+header/retarget validation and runtime integration remain open.

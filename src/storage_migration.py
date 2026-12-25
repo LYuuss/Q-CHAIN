@@ -19,6 +19,7 @@ from blockchain import Blockchain
 from node import normalize_peer_url, MAX_ORPHAN_BLOCKS, MAX_SIDE_BRANCH_BLOCKS
 from sqlite_repository import SQLiteStateRepository
 from runtime_storage import STATE_FILES
+from protocol_v3_storage import V3_RESERVED_NAMES, refuse_v3_directory
 from state_lock import state_directory_lock
 from state_repository import NodeSnapshot
 from storage_utils import StatePersistenceError, read_json_strict, write_state_json
@@ -182,18 +183,23 @@ def _sync_dir(directory):
 
 
 def _require_new_database(path):
+    refuse_v3_directory(path.parent)
+    if path.name in V3_RESERVED_NAMES:
+        raise ValueError("Reserved v0.3 state filename.")
     if any(os.path.lexists(str(path) + suffix) for suffix in ("", "-wal", "-shm", "-journal")):
         raise FileExistsError("Destination database or sidecar already exists.")
 
 
 def import_json(source, destination):
     source, destination = Path(source).resolve(), Path(destination).resolve()
+    refuse_v3_directory(source)
     if not source.is_dir() or not (source / "chain.json").is_file():
         raise ValueError("Source must contain an existing chain.json.")
     if destination.parent == source or source in destination.parents:
         raise ValueError("Choose a separate destination directory outside the source.")
     _require_new_database(destination)
     with _own(source, destination.parent):
+        refuse_v3_directory(source)
         _require_new_database(destination)
         checksums = _checksums(source)
         snapshot, chain, warnings = read_legacy(source)
@@ -239,6 +245,8 @@ def _write_legacy(directory, snapshot, chain):
 
 def export_json(source, destination):
     source, destination = Path(source).resolve(), Path(destination).resolve()
+    refuse_v3_directory(source.parent)
+    refuse_v3_directory(destination.parent)
     if not source.is_file():
         raise ValueError("Source must be an existing SQLite database.")
     if destination == source.parent or destination in source.parents or source.parent in destination.parents:
@@ -246,6 +254,8 @@ def export_json(source, destination):
     if destination.exists():
         raise FileExistsError("Destination directory already exists.")
     with _own(source.parent, destination.parent):
+        refuse_v3_directory(source.parent)
+        refuse_v3_directory(destination.parent)
         if destination.exists():
             raise FileExistsError("Destination directory already exists.")
         revision, snapshot = SQLiteStateRepository(source).load_node()
